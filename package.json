@@ -1,0 +1,83 @@
+{
+  "name": "vikon-studio",
+  "productName": "Vikon Studio",
+  "version": "0.1.0",
+  "releaseVersion": "000.001.000.2026",
+  "private": true,
+  "description": "AI video studio for Luma Ray 3.2 and self-hosted GPU workers — web app and local desktop build.",
+  "author": "Vikon",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "build:standalone": "next build && node scripts/prepare-standalone.mjs",
+    "start": "next start",
+    "desktop": "npm run build:standalone && electron .",
+    "desktop:build": "npm run build:standalone && node scripts/package-desktop.mjs portable && npm run desktop:shortcut",
+    "desktop:installer": "npm run build:standalone && node scripts/package-desktop.mjs nsis",
+    "desktop:shortcut": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/create-desktop-shortcut.ps1",
+    "icon": "node scripts/make-icon.mjs",
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "server-only": "^0.0.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/turbopack": "4.3.3",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
+    "eslint": "^10",
+    "eslint-config-next": "16.5.1",
+    "sharp": "0.35.6",
+    "tailwindcss": "4.3.3",
+    "typescript": "^5"
+  },
+  "build": {
+    "appId": "studio.vikon.app",
+    "productName": "Vikon Studio",
+    "asar": false,
+    "directories": {
+      "output": "release",
+      "buildResources": "assets"
+    },
+    "files": [
+      "electron/**/*",
+      "package.json",
+      ".next/standalone/**/*",
+      "!.next/standalone/.next/cache/**",
+      "!node_modules/**/*",
+      "!**/*.map",
+      "!**/*.d.ts"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "assets/icon.ico"
+    },
+    "portable": {
+      "artifactName": "Vikon-Studio-${env.VIKON_VERSION}-portable.exe"
+    },
+    "nsis": {
+      "artifactName": "Vikon-Studio-${env.VIKON_VERSION}-setup.exe",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "Vikon Studio",
+      "uninstallDisplayName": "Vikon Studio ${env.VIKON_VERSION}",
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}

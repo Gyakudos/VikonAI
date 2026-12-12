@@ -1,0 +1,19 @@
+# GPU runtime for real video generation.
+#
+# Install PyTorch first, matching your driver, for example:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu124
+#
+# Then install the rest:
+#   pip install -r requirements.txt -r requirements-gpu.txt
+#
+# Wan 2.1/2.2 and LTX-Video both work. Check each model card for the licence
+# that applies to your use case before shipping.
+torch>=2.4
+diffusers>=0.32
+transformers>=4.45
+accelerate>=1.0
+safetensors
+sentencepiece
+pillow
+imageio
+imageio-ffmpeg

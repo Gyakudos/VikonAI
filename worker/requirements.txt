@@ -1,0 +1,3 @@
+# Minimal API server — enough for stub mode and health checks.
+fastapi>=0.115
+uvicorn[standard]>=0.30.0
