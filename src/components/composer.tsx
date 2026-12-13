@@ -18,6 +18,7 @@ import {
   Toggle,
   cn,
 } from "@/components/ui";
+import { catalogFor } from "@/lib/providers/catalog";
 import {
   ASPECT_RATIOS,
   CAMERA_MOVES,
@@ -28,6 +29,7 @@ import {
   type CreateGenerationInput,
   type Duration,
   type ModelOption,
+  type ProviderCapabilities,
   type ProviderId,
   type Resolution,
 } from "@/lib/types";
@@ -67,12 +69,22 @@ function isHttpUrl(value: string): boolean {
   }
 }
 
+function allowed<T extends string>(
+  options: readonly T[],
+  fallback: readonly T[],
+  current: T,
+): T {
+  const list = options.length ? options : fallback;
+  return list.includes(current) ? current : list[0];
+}
+
 export interface ComposerProps {
   configured: boolean;
   submitting: boolean;
   provider: ProviderId;
   providerLabel: string;
   models: ModelOption[];
+  capabilities: ProviderCapabilities;
   onGenerate: (input: CreateGenerationInput) => Promise<void>;
 }
 
@@ -82,8 +94,10 @@ export function Composer({
   provider,
   providerLabel,
   models,
+  capabilities,
   onGenerate,
 }: ComposerProps) {
+  const catalog = catalogFor(provider);
   const [prompt, setPrompt] = useState("");
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>("16:9");
   const [model, setModel] = useState<string>(models[0]?.id ?? "");
@@ -95,14 +109,35 @@ export function Composer({
   const [endFrame, setEndFrame] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
 
-  // Keep the selection valid when the active provider swaps its model list.
+  // Keep the selection valid when the active provider swaps its option list.
   const activeModel = models.some((entry) => entry.id === model)
     ? model
     : (models[0]?.id ?? "");
+  const activeRatio = allowed(capabilities.aspectRatios, ASPECT_RATIOS, aspectRatio);
+  const activeResolution = allowed(
+    capabilities.resolutions,
+    RESOLUTIONS,
+    resolution,
+  );
+  const activeDuration = allowed(capabilities.durations, DURATIONS, duration);
+
+  const ratios = capabilities.aspectRatios.length
+    ? capabilities.aspectRatios
+    : ASPECT_RATIOS;
+  const resolutions = capabilities.resolutions.length
+    ? capabilities.resolutions
+    : RESOLUTIONS;
+  const durations = capabilities.durations.length
+    ? capabilities.durations
+    : DURATIONS;
+  const imageInput = capabilities.startFrame || capabilities.endFrame;
 
   const trimmedPrompt = prompt.trim();
-  const startValid = isHttpUrl(startFrame.trim());
-  const endValid = isHttpUrl(endFrame.trim());
+  const startValid = !capabilities.startFrame || isHttpUrl(startFrame.trim());
+  const endValid =
+    !capabilities.endFrame ||
+    !endFrame.trim() ||
+    (Boolean(startFrame.trim()) && isHttpUrl(endFrame.trim()));
   const canSubmit =
     configured &&
     !submitting &&
@@ -124,8 +159,14 @@ export function Composer({
       setLocalError("Describe the shot before generating.");
       return;
     }
-    if (!startValid || !endValid) {
+    if (!startValid) {
       setLocalError("Frame URLs must start with https:// or http://.");
+      return;
+    }
+    if (!endValid) {
+      setLocalError(
+        "End frames need a start frame and must start with https:// or http://.",
+      );
       return;
     }
     if (!configured) {
@@ -143,12 +184,16 @@ export function Composer({
         ? `${trimmedPrompt}, ${cameraPhrase}`
         : trimmedPrompt,
       model: activeModel,
-      aspectRatio,
-      resolution,
-      duration,
-      loop,
-      startFrameUrl: startFrame.trim() || undefined,
-      endFrameUrl: endFrame.trim() || undefined,
+      aspectRatio: activeRatio,
+      resolution: activeResolution,
+      duration: activeDuration,
+      loop: capabilities.loop ? loop : false,
+      startFrameUrl: capabilities.startFrame
+        ? startFrame.trim() || undefined
+        : undefined,
+      endFrameUrl: capabilities.endFrame
+        ? endFrame.trim() || undefined
+        : undefined,
     });
   }
 
@@ -158,6 +203,9 @@ export function Composer({
       void handleSubmit();
     }
   }
+
+  const requiredFields = catalog.fields.filter((field) => field.required);
+  const envHint = requiredFields[0]?.env[0] ?? "…";
 
   return (
     <form
@@ -183,9 +231,8 @@ export function Composer({
         <span className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-zinc-400">
           {provider === "custom"
             ? "Self-hosted"
-            : activeModel === "ray-3.2"
-              ? "Ray 3.2"
-              : "Quality"}
+            : (models.find((entry) => entry.id === activeModel)?.label ??
+              catalog.short)}
         </span>
       </div>
 
@@ -230,9 +277,14 @@ export function Composer({
 
         <div>
           <FieldLabel>Aspect ratio</FieldLabel>
-          <div className="grid grid-cols-4 gap-1.5">
-            {ASPECT_RATIOS.map((ratio) => {
-              const active = ratio === aspectRatio;
+          <div
+            className={cn(
+              "grid gap-1.5",
+              ratios.length > 4 ? "grid-cols-4" : "grid-cols-3",
+            )}
+          >
+            {ratios.map((ratio) => {
+              const active = ratio === activeRatio;
               return (
                 <button
                   key={ratio}
@@ -283,9 +335,9 @@ export function Composer({
             <FieldLabel>Duration</FieldLabel>
             <Segmented
               label="Duration"
-              value={duration}
+              value={activeDuration}
               onChange={setDuration}
-              options={DURATIONS.map((value) => ({
+              options={durations.map((value) => ({
                 value,
                 label: value === "5s" ? "5 seconds" : "10 seconds",
               }))}
@@ -356,69 +408,91 @@ export function Composer({
               <FieldLabel hint="Higher = slower render">Resolution</FieldLabel>
               <Segmented
                 label="Resolution"
-                value={resolution}
+                value={activeResolution}
                 onChange={setResolution}
-                options={RESOLUTIONS.map((value) => ({
+                options={resolutions.map((value) => ({
                   value,
                   label: value,
                 }))}
               />
             </div>
 
-            <Toggle
-              checked={loop}
-              onChange={setLoop}
-              label="Loop the clip"
-              description="Blend the last frame back into the first"
-            />
+            {capabilities.loop ? (
+              <Toggle
+                checked={loop}
+                onChange={setLoop}
+                label="Loop the clip"
+                description="Blend the last frame back into the first"
+              />
+            ) : null}
 
-            <div className="space-y-3">
-              <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.14em] text-zinc-400">
-                <ImageIcon className="h-3.5 w-3.5" />
-                Image to video
-                <span className="rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[9px] normal-case tracking-normal text-zinc-400">
-                  optional
-                </span>
+            {imageInput ? (
+              <div className="space-y-3">
+                <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.14em] text-zinc-400">
+                  <ImageIcon className="h-3.5 w-3.5" />
+                  Image to video
+                  <span className="rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[9px] normal-case tracking-normal text-zinc-400">
+                    optional
+                  </span>
+                </div>
+                {capabilities.startFrame ? (
+                  <div>
+                    <FieldLabel htmlFor="start-frame">Start frame URL</FieldLabel>
+                    <input
+                      id="start-frame"
+                      type="url"
+                      value={startFrame}
+                      onChange={(event) => setStartFrame(event.target.value)}
+                      placeholder="https://…/first-frame.jpg"
+                      className={cn(
+                        "h-11 w-full rounded-xl border bg-black/40 px-3.5 text-sm text-zinc-200 outline-none transition placeholder:text-zinc-400 focus:ring-2 focus:ring-violet-500/15",
+                        startValid
+                          ? "border-white/[0.08] focus:border-violet-400/50"
+                          : "border-red-400/50",
+                      )}
+                    />
+                  </div>
+                ) : null}
+                {capabilities.endFrame ? (
+                  <div>
+                    <FieldLabel htmlFor="end-frame">End frame URL</FieldLabel>
+                    <input
+                      id="end-frame"
+                      type="url"
+                      value={endFrame}
+                      onChange={(event) => setEndFrame(event.target.value)}
+                      placeholder="https://…/last-frame.jpg"
+                      className={cn(
+                        "h-11 w-full rounded-xl border bg-black/40 px-3.5 text-sm text-zinc-200 outline-none transition placeholder:text-zinc-400 focus:ring-2 focus:ring-violet-500/15",
+                        endValid
+                          ? "border-white/[0.08] focus:border-violet-400/50"
+                          : "border-red-400/50",
+                      )}
+                    />
+                  </div>
+                ) : null}
+                <p className="text-[11px] leading-relaxed text-zinc-400">
+                  Frames must be publicly reachable image URLs.
+                  {capabilities.endFrame
+                    ? " An end frame requires a start frame."
+                    : ""}
+                </p>
               </div>
-              <div>
-                <FieldLabel htmlFor="start-frame">Start frame URL</FieldLabel>
-                <input
-                  id="start-frame"
-                  type="url"
-                  value={startFrame}
-                  onChange={(event) => setStartFrame(event.target.value)}
-                  placeholder="https://…/first-frame.jpg"
-                  className={cn(
-                    "h-11 w-full rounded-xl border bg-black/40 px-3.5 text-sm text-zinc-200 outline-none transition placeholder:text-zinc-400 focus:ring-2 focus:ring-violet-500/15",
-                    startValid
-                      ? "border-white/[0.08] focus:border-violet-400/50"
-                      : "border-red-400/50",
-                  )}
-                />
-              </div>
-              <div>
-                <FieldLabel htmlFor="end-frame">End frame URL</FieldLabel>
-                <input
-                  id="end-frame"
-                  type="url"
-                  value={endFrame}
-                  onChange={(event) => setEndFrame(event.target.value)}
-                  placeholder="https://…/last-frame.jpg"
-                  className={cn(
-                    "h-11 w-full rounded-xl border bg-black/40 px-3.5 text-sm text-zinc-200 outline-none transition placeholder:text-zinc-400 focus:ring-2 focus:ring-violet-500/15",
-                    endValid
-                      ? "border-white/[0.08] focus:border-violet-400/50"
-                      : "border-red-400/50",
-                  )}
-                />
-              </div>
+            ) : null}
+
+            {capabilities.note ? (
               <p className="text-[11px] leading-relaxed text-zinc-400">
-                Frames must be publicly reachable image URLs. End frame
-                requires a start frame.
+                {capabilities.note}
               </p>
-            </div>
+            ) : null}
           </div>
         </details>
+
+        {catalog.notice ? (
+          <div className="rounded-xl border border-amber-300/20 bg-amber-300/[0.06] px-3.5 py-2.5 text-[11px] leading-relaxed text-amber-100/90">
+            {catalog.notice}
+          </div>
+        ) : null}
 
         {localError ? (
           <p className="rounded-xl border border-red-400/20 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200">
@@ -430,27 +504,10 @@ export function Composer({
           <div className="flex gap-2.5 rounded-xl border border-amber-300/20 bg-amber-300/[0.06] px-3.5 py-3 text-xs leading-relaxed text-amber-200/90">
             <KeyIcon className="mt-0.5 h-4 w-4 shrink-0" />
             <span>
-              {provider === "custom" ? (
-                <>
-                  Add your worker URL in{" "}
-                  <code className="font-mono text-amber-100">Settings</code> (or
-                  set{" "}
-                  <code className="font-mono text-amber-100">
-                    VIKON_CUSTOM_BASE_URL
-                  </code>
-                  ) to unlock rendering.
-                </>
-              ) : (
-                <>
-                  Add your Luma API key in{" "}
-                  <code className="font-mono text-amber-100">Settings</code> (or
-                  set{" "}
-                  <code className="font-mono text-amber-100">
-                    LUMA_AGENTS_API_KEY
-                  </code>
-                  ) to unlock rendering.
-                </>
-              )}
+              Add your {catalog.label} credentials in{" "}
+              <code className="font-mono text-amber-100">Settings</code> (or set{" "}
+              <code className="font-mono text-amber-100">{envHint}</code>) to
+              unlock rendering.
             </span>
           </div>
         ) : null}
@@ -479,7 +536,9 @@ export function Composer({
           <p className="mt-2.5 text-center text-[11px] text-zinc-400">
             {provider === "custom"
               ? "Renders run on your own worker — time depends on the GPU"
-              : "Renders typically finish in 30–90 seconds · uses Luma credits"}
+              : provider === "google"
+                ? "Omni renders synchronously — short clips usually arrive in under a minute"
+                : `Renders typically finish in 30–90 seconds · billed by ${providerLabel}`}
           </p>
         </div>
       </div>

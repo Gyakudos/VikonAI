@@ -17,6 +17,9 @@ const eslintConfig = defineConfig([
     "scripts/**",
     "assets/**",
     "release/**",
+    // Capacitor companion shell and its generated Android project.
+    "mobile/**",
+    "android/**",
   ]),
 ]);
 

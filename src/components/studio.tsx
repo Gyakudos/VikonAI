@@ -11,6 +11,7 @@ import Link from "next/link";
 import { Composer } from "@/components/composer";
 import { Featured } from "@/components/featured";
 import { GenerationCard } from "@/components/generation-card";
+import { MobileDialog } from "@/components/mobile-dialog";
 import { SettingsDialog } from "@/components/settings-dialog";
 import {
   AlertIcon,
@@ -18,6 +19,7 @@ import {
   CheckIcon,
   KeyIcon,
   LogoMark,
+  PhoneIcon,
   RefreshIcon,
   SparklesIcon,
   XIcon,
@@ -25,6 +27,7 @@ import {
 import { Button, Spinner, cn } from "@/components/ui";
 import { ApiError, apiFetch, errorMessage } from "@/lib/client";
 import { isPending } from "@/lib/format";
+import { catalogFor } from "@/lib/providers/catalog";
 import {
   ASPECT_RATIOS,
   DURATIONS,
@@ -35,6 +38,7 @@ import {
   type Generation,
   type GenerationListResponse,
   type ModelOption,
+  type ProviderCapabilities,
   type ProviderId,
   type PublicConfig,
   type Resolution,
@@ -124,8 +128,14 @@ export function Studio({ initialConfig }: { initialConfig: PublicConfig }) {
     initialConfig.providerLabel,
   );
   const [models, setModels] = useState<ModelOption[]>(initialConfig.models);
+  const [capabilities, setCapabilities] = useState<ProviderCapabilities>(
+    initialConfig.capabilities,
+  );
+  const [docsUrl, setDocsUrl] = useState(initialConfig.docsUrl);
+  const [notice, setNotice] = useState(initialConfig.notice);
   const [configured, setConfigured] = useState(initialConfig.configured);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(
     initialConfig.configured,
   );
@@ -309,6 +319,9 @@ export function Studio({ initialConfig }: { initialConfig: PublicConfig }) {
           setProvider(next.provider);
           setProviderLabel(next.providerLabel);
           setModels(next.models);
+          setCapabilities(next.capabilities);
+          setDocsUrl(next.docsUrl);
+          setNotice(next.notice);
           setConfigured(next.configured);
 
           if (!next.configured) {
@@ -337,6 +350,7 @@ export function Studio({ initialConfig }: { initialConfig: PublicConfig }) {
 
   const featured = jobs.find((job) => job.id === featuredId) ?? jobs[0] ?? null;
   const pendingCount = jobs.filter(isPending).length;
+  const catalog = catalogFor(provider);
 
   return (
     <div className="relative flex min-h-screen flex-col">
@@ -366,21 +380,15 @@ export function Studio({ initialConfig }: { initialConfig: PublicConfig }) {
             <a href="#renders" className="transition hover:text-white">
               My renders
             </a>
-            {provider === "luma" ? (
-              <a
-                href="https://docs.agents.lumalabs.ai"
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 transition hover:text-white"
-              >
-                API docs
-                <ArrowUpRightIcon className="h-3 w-3" />
-              </a>
-            ) : (
-              <span className="text-[11px] text-zinc-500">
-                Self-hosted worker
-              </span>
-            )}
+            <a
+              href={docsUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 transition hover:text-white"
+            >
+              API docs
+              <ArrowUpRightIcon className="h-3 w-3" />
+            </a>
           </nav>
 
           <div className="flex items-center gap-2.5">
@@ -402,7 +410,22 @@ export function Studio({ initialConfig }: { initialConfig: PublicConfig }) {
             </span>
             <button
               type="button"
-              onClick={() => setSettingsOpen(true)}
+              onClick={() => {
+                setMobileOpen(true);
+                setSettingsOpen(false);
+              }}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.05] px-3 text-xs font-medium text-zinc-200 transition hover:border-cyan-300/30 hover:bg-cyan-400/[0.08] hover:text-cyan-100"
+              aria-label="Mobile access"
+            >
+              <PhoneIcon className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Mobile</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsOpen(true);
+                setMobileOpen(false);
+              }}
               className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.05] px-3 text-xs font-medium text-zinc-200 transition hover:border-white/25 hover:bg-white/[0.09]"
             >
               <KeyIcon className="h-3.5 w-3.5" />
@@ -411,7 +434,7 @@ export function Studio({ initialConfig }: { initialConfig: PublicConfig }) {
                   ? "Settings"
                   : provider === "custom"
                     ? "Connect worker"
-                    : "Connect Luma"}
+                    : `Connect ${catalog.short}`}
               </span>
               <span className="sm:hidden">Key</span>
             </button>
@@ -441,16 +464,21 @@ export function Studio({ initialConfig }: { initialConfig: PublicConfig }) {
           </div>
 
           <div className="flex flex-wrap gap-1.5 text-[11px] text-zinc-400 lg:justify-end">
-            {["Text → video", "Image → video", "5s / 10s", "Up to 1080p"].map(
-              (item) => (
+            {[
+              "Text → video",
+              capabilities.startFrame ? "Image → video" : null,
+              capabilities.durations.length > 1 ? "5s / 10s" : null,
+              `Up to ${capabilities.resolutions[capabilities.resolutions.length - 1] ?? "1080p"}`,
+            ]
+              .filter((item): item is string => Boolean(item))
+              .map((item) => (
                 <span
                   key={item}
                   className="rounded-full border border-white/[0.07] bg-white/[0.025] px-2.5 py-1"
                 >
                   {item}
                 </span>
-              ),
-            )}
+              ))}
           </div>
         </div>
 
@@ -478,6 +506,13 @@ export function Studio({ initialConfig }: { initialConfig: PublicConfig }) {
           </div>
         ) : null}
 
+        {notice ? (
+          <div className="mt-5 flex gap-3 rounded-2xl border border-amber-300/20 bg-amber-300/[0.05] px-4 py-3.5 text-xs leading-relaxed text-amber-100/90">
+            <AlertIcon className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+            <span>{notice}</span>
+          </div>
+        ) : null}
+
         <div className="mt-8 grid items-start gap-5 lg:grid-cols-[minmax(0,430px)_minmax(0,1fr)]">
           <Composer
             configured={configured}
@@ -485,6 +520,7 @@ export function Studio({ initialConfig }: { initialConfig: PublicConfig }) {
             provider={provider}
             providerLabel={providerLabel}
             models={models}
+            capabilities={capabilities}
             onGenerate={handleGenerate}
           />
 
@@ -603,32 +639,28 @@ export function Studio({ initialConfig }: { initialConfig: PublicConfig }) {
         <div className="mx-auto flex w-full max-w-7xl flex-col items-center justify-between gap-3 px-4 py-6 text-[11px] text-zinc-400 sm:flex-row sm:px-6">
           <p>
             Vikon Studio · AI video generation
-            {provider === "luma"
-              ? " powered by Luma Ray 3.2"
-              : " · self-hosted worker"}
+            {provider === "custom"
+              ? " · self-hosted worker"
+              : ` powered by ${providerLabel}`}
           </p>
-          {provider === "luma" ? (
-            <div className="flex items-center gap-4">
-              <a
-                href="https://platform.lumalabs.ai"
-                target="_blank"
-                rel="noreferrer"
-                className="transition hover:text-zinc-300"
-              >
-                Luma platform
-              </a>
-              <a
-                href="https://docs.agents.lumalabs.ai/guides/videos/generation"
-                target="_blank"
-                rel="noreferrer"
-                className="transition hover:text-zinc-300"
-              >
-                Documentation
-              </a>
-            </div>
-          ) : (
-            <span>Worker contract: worker/README.md</span>
-          )}
+          <div className="flex items-center gap-4">
+            <a
+              href={catalog.keysUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="transition hover:text-zinc-300"
+            >
+              {catalog.keysLabel}
+            </a>
+            <a
+              href={docsUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="transition hover:text-zinc-300"
+            >
+              Documentation
+            </a>
+          </div>
         </div>
       </footer>
 
@@ -637,6 +669,10 @@ export function Studio({ initialConfig }: { initialConfig: PublicConfig }) {
           onClose={() => setSettingsOpen(false)}
           onSaved={handleSettingsSaved}
         />
+      ) : null}
+
+      {mobileOpen ? (
+        <MobileDialog onClose={() => setMobileOpen(false)} />
       ) : null}
 
       {toast ? <Toast message={toast} onClose={() => setToast(null)} /> : null}
@@ -653,7 +689,10 @@ function SetupCard({
   providerLabel: string;
   onOpenSettings: () => void;
 }) {
+  const catalog = catalogFor(provider);
   const isCustom = provider === "custom";
+  const requiredField = catalog.fields.find((field) => field.required);
+  const envName = requiredField?.env[0] ?? "API_KEY";
   const steps = isCustom
     ? [
         {
@@ -671,12 +710,12 @@ function SetupCard({
       ]
     : [
         {
-          title: "Create an Agents API key",
-          body: "Sign in to platform.lumalabs.ai and create a key (they start with luma-api-).",
+          title: `Create a ${catalog.short} key`,
+          body: `Sign in to ${catalog.keysLabel} and create an API key with access to ${catalog.blurb.toLowerCase()}.`,
         },
         {
           title: "Paste it into Settings",
-          body: "Use Connect Luma in the header. The key is saved on this computer only.",
+          body: `Use Connect ${catalog.short} in the header. The key is saved on this computer only.`,
         },
         {
           title: "Start rendering",
@@ -695,7 +734,7 @@ function SetupCard({
             <p className="text-sm font-medium text-amber-100">
               {isCustom
                 ? "Connect your worker to start rendering"
-                : "Connect Luma to start rendering"}
+                : `Connect ${catalog.label} to start rendering`}
             </p>
             <p className="text-[11px] text-amber-200/60">
               The studio is ready — it just needs a provider ({providerLabel} is
@@ -712,17 +751,15 @@ function SetupCard({
           >
             {isCustom ? "Add worker URL" : "Add API key"}
           </Button>
-          {!isCustom ? (
-            <a
-              href="https://platform.lumalabs.ai"
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-amber-200/80 transition hover:text-amber-100"
-            >
-              Luma platform
-              <ArrowUpRightIcon className="h-3.5 w-3.5" />
-            </a>
-          ) : null}
+          <a
+            href={catalog.keysUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-amber-200/80 transition hover:text-amber-100"
+          >
+            {catalog.keysLabel}
+            <ArrowUpRightIcon className="h-3.5 w-3.5" />
+          </a>
         </div>
       </div>
 
@@ -745,9 +782,7 @@ function SetupCard({
       <div className="flex flex-wrap items-center gap-2 px-5 pb-5 text-[11px] text-amber-200/60">
         <span>Automating it?</span>
         <code className="rounded border border-white/10 bg-black/40 px-2 py-1 font-mono text-[10px] text-zinc-300">
-          {isCustom
-            ? "VIKON_CUSTOM_BASE_URL=https://…"
-            : "LUMA_AGENTS_API_KEY=luma-api-…"}
+          {isCustom ? "VIKON_CUSTOM_BASE_URL=https://…" : `${envName}=…`}
         </code>
         <span>
           {isCustom

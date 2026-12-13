@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 
+import { PROVIDER_CATALOG, type CredentialKey } from "@/lib/providers/catalog";
 import type { ApiKeySource, ProviderId } from "@/lib/types";
 
 interface StoredCustom {
@@ -17,11 +18,25 @@ interface StoredCustom {
   models?: unknown;
 }
 
+interface StoredProvider {
+  apiKey?: unknown;
+  apiSecret?: unknown;
+  baseUrl?: unknown;
+  models?: unknown;
+}
+
+interface StoredRemote {
+  enabled?: unknown;
+  port?: unknown;
+}
+
 interface StoredConfig {
   version?: unknown;
   provider?: unknown;
   lumaApiKey?: unknown;
   custom?: StoredCustom;
+  providers?: Record<string, StoredProvider | undefined>;
+  remote?: StoredRemote;
 }
 
 export interface KeyState {
@@ -36,7 +51,18 @@ export interface CustomState extends KeyState {
   models: string[];
 }
 
+export interface CredentialState {
+  apiKey?: string;
+  apiSecret?: string;
+  baseUrl?: string;
+  models: string[];
+  source: ApiKeySource;
+  envOverride: boolean;
+  configPath: string;
+}
+
 export const DEFAULT_CUSTOM_MODELS = ["wan-2.2"];
+export const DEFAULT_REMOTE_PORT = 43110;
 
 const CONFIG_FILENAME = "config.json";
 const CONFIG_VERSION = 2;
@@ -88,8 +114,18 @@ function isEmptyConfig(config: StoredConfig): boolean {
   return (
     !config.lumaApiKey &&
     !config.custom &&
-    !config.provider
+    !config.provider &&
+    !config.remote &&
+    (!config.providers || Object.keys(config.providers).length === 0)
   );
+}
+
+function persist(config: StoredConfig): void {
+  if (isEmptyConfig(config)) {
+    rmSync(configPath(), { force: true });
+    return;
+  }
+  writeRaw(config);
 }
 
 function text(value: unknown): string | undefined {
@@ -111,8 +147,8 @@ function modelList(value: unknown): string[] | undefined {
   return models.length ? Array.from(new Set(models)) : undefined;
 }
 
-function isProviderId(value: string | undefined): value is ProviderId {
-  return value === "luma" || value === "custom";
+export function isProviderId(value: string | undefined): value is ProviderId {
+  return Boolean(value && value in PROVIDER_CATALOG);
 }
 
 /* ------------------------------------------------------------------ */
@@ -137,44 +173,156 @@ export function saveProvider(provider: ProviderId): void {
 }
 
 /* ------------------------------------------------------------------ */
-/* Luma key                                                            */
+/* Per-provider credentials                                            */
 /* ------------------------------------------------------------------ */
 
-function lumaEnvKey(): string | undefined {
-  // The Agents API key (luma-api-…) is the current format. Fall back to the
-  // legacy Dream Machine variable so existing setups keep working.
-  return env("LUMA_AGENTS_API_KEY") ?? env("LUMA_API_KEY");
+function storedFor(
+  config: StoredConfig,
+  id: ProviderId,
+): StoredProvider {
+  if (id === "custom") {
+    return config.custom ?? {};
+  }
+  return config.providers?.[id] ?? {};
 }
 
-function lumaFileKey(): string | undefined {
-  return text(readRaw().lumaApiKey);
+function envFor(id: ProviderId): {
+  apiKey?: string;
+  apiSecret?: string;
+  baseUrl?: string;
+} {
+  const values: { apiKey?: string; apiSecret?: string; baseUrl?: string } = {};
+  for (const field of PROVIDER_CATALOG[id].fields) {
+    for (const name of field.env) {
+      const value = env(name);
+      if (!value) continue;
+      values[field.key as CredentialKey] = value;
+      break;
+    }
+  }
+  return values;
 }
+
+export function readProviderCredentials(id: ProviderId): CredentialState {
+  const config = readRaw();
+  const stored = storedFor(config, id);
+  const fromEnv = envFor(id);
+
+  const fileKey =
+    text(stored.apiKey) ?? (id === "luma" ? text(config.lumaApiKey) : undefined);
+  const fileSecret = text(stored.apiSecret);
+  const fileBaseUrl = text(stored.baseUrl);
+  const fileModels = modelList(stored.models);
+
+  const apiKey = fromEnv.apiKey ?? fileKey;
+  const apiSecret = fromEnv.apiSecret ?? fileSecret;
+  const baseUrl = fromEnv.baseUrl ?? fileBaseUrl;
+  const models =
+    id === "custom"
+      ? (fileModels ?? [...DEFAULT_CUSTOM_MODELS])
+      : (PROVIDER_CATALOG[id].models.map((model) => model.id) ?? []);
+
+  const envOverride = Boolean(
+    fromEnv.apiKey || fromEnv.apiSecret || fromEnv.baseUrl,
+  );
+  const source: ApiKeySource = envOverride
+    ? "environment"
+    : apiKey || apiSecret || baseUrl
+      ? "file"
+      : "none";
+
+  return {
+    apiKey,
+    apiSecret,
+    baseUrl,
+    models,
+    source,
+    envOverride,
+    configPath: configPath(),
+  };
+}
+
+export function saveProviderCredentials(
+  id: ProviderId,
+  next: {
+    apiKey?: string;
+    apiSecret?: string;
+    baseUrl?: string;
+    models?: string[];
+  },
+): void {
+  const config = { ...readRaw() };
+
+  if (id === "custom") {
+    const existing = config.custom ?? {};
+    config.custom = {
+      baseUrl:
+        next.baseUrl !== undefined ? text(next.baseUrl) : text(existing.baseUrl),
+      apiKey:
+        next.apiKey !== undefined ? text(next.apiKey) : text(existing.apiKey),
+      models: next.models ?? modelList(existing.models),
+    };
+    writeRaw(config);
+    return;
+  }
+
+  const existing = config.providers?.[id] ?? {};
+  const stored: StoredProvider = {
+    apiKey:
+      next.apiKey !== undefined ? text(next.apiKey) : text(existing.apiKey),
+    apiSecret:
+      next.apiSecret !== undefined
+        ? text(next.apiSecret)
+        : text(existing.apiSecret),
+    baseUrl:
+      next.baseUrl !== undefined ? text(next.baseUrl) : text(existing.baseUrl),
+  };
+
+  const providers = { ...(config.providers ?? {}), [id]: stored };
+  const updated: StoredConfig = { ...config, providers };
+
+  if (id === "luma") {
+    delete updated.lumaApiKey;
+  }
+
+  writeRaw(updated);
+}
+
+export function clearProviderCredentials(id: ProviderId): void {
+  const config = { ...readRaw() };
+
+  if (id === "custom") {
+    delete config.custom;
+    persist(config);
+    return;
+  }
+
+  if (config.providers) {
+    const providers = { ...config.providers };
+    delete providers[id];
+    if (Object.keys(providers).length > 0) config.providers = providers;
+    else delete config.providers;
+  }
+  if (id === "luma") delete config.lumaApiKey;
+  persist(config);
+}
+
+/* ------------------------------------------------------------------ */
+/* Luma key (compatibility helpers)                                    */
+/* ------------------------------------------------------------------ */
 
 export function readKeyState(): KeyState {
-  const configPathValue = configPath();
-  const fromEnv = lumaEnvKey();
-  if (fromEnv) {
-    return {
-      key: fromEnv,
-      source: "environment",
-      envOverride: true,
-      configPath: configPathValue,
-    };
-  }
-  const fromFile = lumaFileKey();
-  if (fromFile) {
-    return {
-      key: fromFile,
-      source: "file",
-      envOverride: false,
-      configPath: configPathValue,
-    };
-  }
-  return { source: "none", envOverride: false, configPath: configPathValue };
+  const state = readProviderCredentials("luma");
+  return {
+    key: state.apiKey,
+    source: state.source,
+    envOverride: state.envOverride,
+    configPath: state.configPath,
+  };
 }
 
 export function effectiveApiKey(): string | undefined {
-  return readKeyState().key;
+  return readProviderCredentials("luma").apiKey;
 }
 
 /**
@@ -194,69 +342,31 @@ export function hasConfiguredKey(): boolean {
 }
 
 export function saveApiKey(key: string): void {
-  writeRaw({ ...readRaw(), lumaApiKey: key });
+  saveProviderCredentials("luma", { apiKey: key });
 }
 
 export function clearApiKey(): void {
-  const config = { ...readRaw() };
-  delete config.lumaApiKey;
-  if (isEmptyConfig(config)) {
-    rmSync(configPath(), { force: true });
-    return;
-  }
-  writeRaw(config);
+  clearProviderCredentials("luma");
 }
 
 /* ------------------------------------------------------------------ */
 /* Custom endpoint (self-hosted worker)                                */
 /* ------------------------------------------------------------------ */
 
-function customEnv(): {
-  baseUrl?: string;
-  apiKey?: string;
-  models?: string[];
-} {
-  return {
-    baseUrl: env("VIKON_CUSTOM_BASE_URL"),
-    apiKey: env("VIKON_CUSTOM_API_KEY"),
-    models: modelList(env("VIKON_CUSTOM_MODELS")),
-  };
-}
-
 export function readCustomState(): CustomState {
-  const configPathValue = configPath();
-  const stored = readRaw().custom ?? {};
-  const fromEnv = customEnv();
-
-  const fileBaseUrl = text(stored.baseUrl);
-  const fileKey = text(stored.apiKey);
-  const fileModels = modelList(stored.models);
-
-  const baseUrl = fromEnv.baseUrl ?? fileBaseUrl;
-  const key = fromEnv.apiKey ?? fileKey;
-  const models =
-    fromEnv.models ?? fileModels ?? [...DEFAULT_CUSTOM_MODELS];
-
-  const envOverride = Boolean(fromEnv.baseUrl || fromEnv.apiKey);
-  const source: ApiKeySource = envOverride
-    ? "environment"
-    : baseUrl || key
-      ? "file"
-      : "none";
-
+  const state = readProviderCredentials("custom");
   return {
-    key,
-    baseUrl,
-    models,
-    source,
-    envOverride,
-    configPath: configPathValue,
+    key: state.apiKey,
+    baseUrl: state.baseUrl,
+    models: state.models,
+    source: state.source,
+    envOverride: state.envOverride,
+    configPath: state.configPath,
   };
 }
 
 export function hasCustomEndpoint(): boolean {
-  const state = readCustomState();
-  return Boolean(state.baseUrl);
+  return Boolean(readCustomState().baseUrl);
 }
 
 export function saveCustomConfig(next: {
@@ -264,26 +374,70 @@ export function saveCustomConfig(next: {
   apiKey?: string;
   models?: string[];
 }): void {
-  const current = readRaw();
-  const existing = current.custom ?? {};
-  const custom: StoredCustom = {
-    baseUrl:
-      next.baseUrl !== undefined ? text(next.baseUrl) : text(existing.baseUrl),
-    apiKey:
-      next.apiKey !== undefined ? text(next.apiKey) : text(existing.apiKey),
-    models: next.models ?? modelList(existing.models),
-  };
-  writeRaw({ ...current, custom });
+  saveProviderCredentials("custom", next);
 }
 
 export function clearCustomConfig(): void {
-  const config = { ...readRaw() };
-  delete config.custom;
-  if (isEmptyConfig(config)) {
-    rmSync(configPath(), { force: true });
-    return;
-  }
-  writeRaw(config);
+  clearProviderCredentials("custom");
+}
+
+/* ------------------------------------------------------------------ */
+/* Mobile access (LAN / Tailscale)                                     */
+/* ------------------------------------------------------------------ */
+
+export interface RemoteSetting {
+  enabled: boolean;
+  port: number;
+  envOverride: boolean;
+}
+
+function flag(value: string | undefined): boolean {
+  if (!value) return false;
+  const normalized = value.trim().toLowerCase();
+  return (
+    normalized === "1" ||
+    normalized === "true" ||
+    normalized === "yes" ||
+    normalized === "on"
+  );
+}
+
+function validPort(value: number): boolean {
+  return Number.isInteger(value) && value >= 1024 && value <= 65535;
+}
+
+export function readRemoteSetting(): RemoteSetting {
+  const stored = readRaw().remote ?? {};
+  const envEnabled = flag(env("VIKON_REMOTE")) || flag(env("VIKON_LAN"));
+  const envPort = Number(env("VIKON_PORT"));
+  const filePort = Number(stored.port);
+
+  const port = validPort(envPort)
+    ? envPort
+    : validPort(filePort)
+      ? filePort
+      : DEFAULT_REMOTE_PORT;
+
+  return {
+    enabled: envEnabled || stored.enabled === true,
+    port,
+    envOverride: envEnabled || validPort(envPort),
+  };
+}
+
+export function saveRemoteSetting(next: {
+  enabled: boolean;
+  port: number;
+}): void {
+  const current = readRaw();
+  writeRaw({
+    ...current,
+    remote: {
+      ...(current.remote ?? {}),
+      enabled: next.enabled,
+      port: next.port,
+    },
+  });
 }
 
 /* ------------------------------------------------------------------ */

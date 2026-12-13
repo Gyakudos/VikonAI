@@ -15,12 +15,63 @@ const path = require("node:path");
 
 const APP_ID = "studio.vikon.app";
 const START_TIMEOUT_MS = 45000;
+const DEFAULT_REMOTE_PORT = 43110;
 
 let serverProcess = null;
 let mainWindow = null;
 let serverUrl = null;
 let quitting = false;
 let recentServerLog = [];
+
+function parseFlag(value) {
+  if (!value) return undefined;
+  const normalized = String(value).trim().toLowerCase();
+  if (["1", "true", "yes", "on"].includes(normalized)) return true;
+  if (["0", "false", "no", "off"].includes(normalized)) return false;
+  return undefined;
+}
+
+function validPort(value) {
+  const port = Number(value);
+  return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : undefined;
+}
+
+/** Mirrors `readRemoteSetting()` in src/lib/settings.ts. */
+function readRemoteConfig(dotenv) {
+  const envRemote =
+    parseFlag(process.env.VIKON_REMOTE) ??
+    parseFlag(process.env.VIKON_LAN) ??
+    parseFlag(dotenv.VIKON_REMOTE) ??
+    parseFlag(dotenv.VIKON_LAN);
+  const envPort =
+    validPort(process.env.VIKON_PORT) ?? validPort(dotenv.VIKON_PORT);
+
+  let stored = {};
+  try {
+    const file = path.join(app.getPath("userData"), "config.json");
+    stored = JSON.parse(fs.readFileSync(file, "utf8")) || {};
+  } catch {
+    stored = {};
+  }
+
+  const remote = stored.remote && typeof stored.remote === "object" ? stored.remote : {};
+  return {
+    enabled: envRemote ?? remote.enabled === true,
+    port: envPort ?? validPort(remote.port) ?? DEFAULT_REMOTE_PORT,
+    envOverride: envRemote !== undefined || envPort !== undefined,
+  };
+}
+
+function portIsFree(port) {
+  return new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.once("error", () => resolve(false));
+    probe.once("listening", () => {
+      probe.close(() => resolve(true));
+    });
+    probe.listen(port, "0.0.0.0");
+  });
+}
 
 app.setAppUserModelId(APP_ID);
 
@@ -183,15 +234,30 @@ async function startServer() {
     );
   }
 
-  const port = await findFreePort();
   const dotenv = readEnvFiles();
+  const remote = readRemoteConfig(dotenv);
+
+  let port;
+  if (remote.enabled) {
+    port = remote.port;
+    if (!(await portIsFree(port))) {
+      throw new Error(
+        `Remote access is on and port ${port} is already in use. Close the other app or set VIKON_PORT to a free port.`,
+      );
+    }
+  } else {
+    port = await findFreePort();
+  }
 
   const env = {
     ...process.env,
     NODE_ENV: "production",
     NEXT_TELEMETRY_DISABLED: "1",
     PORT: String(port),
-    HOSTNAME: "127.0.0.1",
+    HOSTNAME: remote.enabled ? "0.0.0.0" : "127.0.0.1",
+    // Tells /api/remote that the listener already covers the network without
+    // marking the stored setting as environment-locked.
+    VIKON_REMOTE_ACTIVE: remote.enabled ? "1" : "0",
     VIKON_CONFIG_DIR: app.getPath("userData"),
     ELECTRON_RUN_AS_NODE: "1",
   };
@@ -253,7 +319,34 @@ async function startServer() {
   }
 
   console.log(`[vikon] server ready at ${url}`);
+  if (remote.enabled) {
+    console.log(`[vikon] remote access enabled on port ${port} (LAN + Tailscale)`);
+    void logRemoteUrls(url);
+  }
   return url;
+}
+
+function logRemoteUrls(base) {
+  const request = http.get(`${base}/api/remote`, (response) => {
+    let body = "";
+    response.setEncoding("utf8");
+    response.on("data", (chunk) => {
+      body += chunk;
+      if (body.length > 64 * 1024) request.destroy();
+    });
+    response.on("end", () => {
+      try {
+        const data = JSON.parse(body);
+        for (const entry of data.urls ?? []) {
+          console.log(`[vikon] ${entry.label}: ${entry.url}`);
+        }
+      } catch {
+        // Logging is best-effort; the dialog still shows the addresses.
+      }
+    });
+  });
+  request.setTimeout(5000, () => request.destroy());
+  request.on("error", () => {});
 }
 
 function stopServer() {

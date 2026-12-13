@@ -19,6 +19,15 @@
 # desktop build output
 /release/
 
+# android build output
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/keystore.properties
+/android/*.keystore
+/android/app/release/
+
 # local app settings saved by the in-app Settings dialog (web dev)
 /.vikon/
 

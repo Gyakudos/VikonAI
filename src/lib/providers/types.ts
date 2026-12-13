@@ -22,6 +22,12 @@ export class ProviderError extends Error {
   }
 }
 
+export interface ProviderCandidate {
+  apiKey?: string;
+  apiSecret?: string;
+  baseUrl?: string;
+}
+
 export interface ProviderSummary {
   id: ProviderId;
   label: string;
@@ -43,5 +49,5 @@ export interface VideoProvider {
   get(id: string): Promise<Generation>;
   list(limit: number, offset: number): Promise<GenerationListResponse>;
   remove(id: string): Promise<void>;
-  verify(candidate?: string, baseUrl?: string): Promise<{ detail: string }>;
+  verify(candidate?: ProviderCandidate): Promise<{ detail: string }>;
 }

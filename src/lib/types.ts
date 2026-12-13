@@ -26,11 +26,43 @@ export const PROVIDERS = [
     id: "luma",
     label: "Luma Ray 3.2",
     blurb: "Hosted Luma models",
+    kind: "hosted",
+  },
+  {
+    id: "runway",
+    label: "Runway",
+    blurb: "Gen-4.5 video models",
+    kind: "hosted",
+  },
+  {
+    id: "google",
+    label: "Google Omni",
+    blurb: "Gemini Omni Flash",
+    kind: "hosted",
+  },
+  {
+    id: "kling",
+    label: "Kling",
+    blurb: "Kling 2.6 video",
+    kind: "hosted",
+  },
+  {
+    id: "minimax",
+    label: "MiniMax Hailuo",
+    blurb: "Hailuo H3 video",
+    kind: "hosted",
+  },
+  {
+    id: "openai",
+    label: "OpenAI Sora",
+    blurb: "Sora 2 · retired API",
+    kind: "hosted",
   },
   {
     id: "custom",
     label: "Self-hosted",
     blurb: "Your own GPU worker",
+    kind: "self-hosted",
   },
 ] as const;
 
@@ -41,6 +73,17 @@ export type Resolution = (typeof RESOLUTIONS)[number];
 
 export const DURATIONS = ["5s", "10s"] as const;
 export type Duration = (typeof DURATIONS)[number];
+
+export interface ProviderCapabilities {
+  aspectRatios: readonly AspectRatio[];
+  resolutions: readonly Resolution[];
+  durations: readonly Duration[];
+  loop: boolean;
+  startFrame: boolean;
+  endFrame: boolean;
+  /** Short line shown under the composer options. */
+  note?: string;
+}
 
 export type GenerationState = "queued" | "dreaming" | "completed" | "failed";
 
@@ -111,16 +154,17 @@ export interface ProviderState {
   source: ApiKeySource;
   envOverride: boolean;
   maskedKey: string | null;
+  maskedSecret?: string | null;
   models: ModelOption[];
   detail: string;
   baseUrl?: string | null;
+  capabilities: ProviderCapabilities;
 }
 
 export interface SettingsPayload {
   provider: ProviderId;
   providerEnvOverride: boolean;
-  luma: ProviderState;
-  custom: ProviderState;
+  providers: Record<ProviderId, ProviderState>;
   configPath: string;
 }
 
@@ -129,6 +173,39 @@ export interface PublicConfig {
   providerLabel: string;
   configured: boolean;
   models: ModelOption[];
+  capabilities: ProviderCapabilities;
+  docsUrl: string;
+  notice?: string;
+}
+
+export type RemoteUrlKind = "tailscale-dns" | "tailscale" | "lan";
+
+export interface RemoteUrl {
+  kind: RemoteUrlKind;
+  label: string;
+  url: string;
+}
+
+export interface TailscaleState {
+  installed: boolean;
+  running: boolean;
+  hostName: string | null;
+  dnsName: string | null;
+  ip: string | null;
+}
+
+export interface RemoteInfo {
+  enabled: boolean;
+  active: boolean;
+  envOverride: boolean;
+  port: number;
+  urls: RemoteUrl[];
+  tailscale: TailscaleState;
+}
+
+export interface RemoteUpdate extends RemoteInfo {
+  /** The new listener settings need an app restart to take effect. */
+  restartRequired: boolean;
 }
 
 export const CAMERA_MOVES = [

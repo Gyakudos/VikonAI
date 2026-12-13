@@ -8,6 +8,7 @@ import {
   listGenerations as lumaList,
   verifyLumaKey,
 } from "@/lib/luma";
+import { catalogFor, modelsForCatalog } from "@/lib/providers/catalog";
 import {
   createCustomGeneration,
   deleteCustomGeneration,
@@ -16,18 +17,56 @@ import {
   listCustomGenerations,
   verifyCustomWorker,
 } from "@/lib/providers/custom";
+import {
+  createGoogleGeneration,
+  deleteGoogleGeneration,
+  getGoogleGeneration,
+  isGoogleConfigured,
+  listGoogleGenerations,
+  verifyGoogle,
+} from "@/lib/providers/google";
+import {
+  createKlingGeneration,
+  deleteKlingGeneration,
+  getKlingGeneration,
+  isKlingConfigured,
+  listKlingGenerations,
+  verifyKling,
+} from "@/lib/providers/kling";
+import {
+  createMinimaxGeneration,
+  deleteMinimaxGeneration,
+  getMinimaxGeneration,
+  isMinimaxConfigured,
+  listMinimaxGenerations,
+  verifyMinimax,
+} from "@/lib/providers/minimax";
+import {
+  createOpenaiGeneration,
+  deleteOpenaiGeneration,
+  getOpenaiGeneration,
+  isOpenaiConfigured,
+  listOpenaiGenerations,
+  verifyOpenai,
+} from "@/lib/providers/openai";
+import {
+  createRunwayGeneration,
+  deleteRunwayGeneration,
+  getRunwayGeneration,
+  isRunwayConfigured,
+  listRunwayGenerations,
+  verifyRunway,
+} from "@/lib/providers/runway";
 import { ProviderError, type VideoProvider } from "@/lib/providers/types";
 import {
   configPath,
   lumaKeyNeedsReplacement,
   maskApiKey,
-  readCustomState,
-  readKeyState,
+  readProviderCredentials,
   readProviderSetting,
 } from "@/lib/settings";
 import {
   PROVIDERS,
-  VIDEO_MODELS,
   type CreateGenerationInput,
   type Generation,
   type GenerationListResponse,
@@ -38,12 +77,6 @@ import {
   type SettingsPayload,
 } from "@/lib/types";
 
-const LUMA_MODELS: ModelOption[] = VIDEO_MODELS.map((model) => ({
-  id: model.id,
-  label: model.label,
-  blurb: model.blurb,
-}));
-
 function prettyModelId(id: string): string {
   return id
     .replace(/[-_]+/g, " ")
@@ -51,18 +84,22 @@ function prettyModelId(id: string): string {
 }
 
 export function customModels(): ModelOption[] {
-  return readCustomState().models.map((id) => ({
+  return readProviderCredentials("custom").models.map((id) => ({
     id,
     label: prettyModelId(id),
   }));
 }
 
+function catalogModels(id: ProviderId): ModelOption[] {
+  return modelsForCatalog(id).map((model) => ({ ...model }));
+}
+
 const providers: Record<ProviderId, VideoProvider> = {
   luma: {
     id: "luma",
-    label: "Luma Ray 3.2",
+    label: catalogFor("luma").label,
     isConfigured: hasLumaKey,
-    models: () => LUMA_MODELS,
+    models: () => catalogModels("luma"),
     create: lumaCreate,
     get: lumaGet,
     list: lumaList,
@@ -77,16 +114,71 @@ const providers: Record<ProviderId, VideoProvider> = {
       };
     },
   },
+  runway: {
+    id: "runway",
+    label: catalogFor("runway").label,
+    isConfigured: isRunwayConfigured,
+    models: () => catalogModels("runway"),
+    create: createRunwayGeneration,
+    get: getRunwayGeneration,
+    list: listRunwayGenerations,
+    remove: deleteRunwayGeneration,
+    verify: verifyRunway,
+  },
+  google: {
+    id: "google",
+    label: catalogFor("google").label,
+    isConfigured: isGoogleConfigured,
+    models: () => catalogModels("google"),
+    create: createGoogleGeneration,
+    get: getGoogleGeneration,
+    list: listGoogleGenerations,
+    remove: deleteGoogleGeneration,
+    verify: verifyGoogle,
+  },
+  kling: {
+    id: "kling",
+    label: catalogFor("kling").label,
+    isConfigured: isKlingConfigured,
+    models: () => catalogModels("kling"),
+    create: createKlingGeneration,
+    get: getKlingGeneration,
+    list: listKlingGenerations,
+    remove: deleteKlingGeneration,
+    verify: verifyKling,
+  },
+  minimax: {
+    id: "minimax",
+    label: catalogFor("minimax").label,
+    isConfigured: isMinimaxConfigured,
+    models: () => catalogModels("minimax"),
+    create: createMinimaxGeneration,
+    get: getMinimaxGeneration,
+    list: listMinimaxGenerations,
+    remove: deleteMinimaxGeneration,
+    verify: verifyMinimax,
+  },
+  openai: {
+    id: "openai",
+    label: catalogFor("openai").label,
+    isConfigured: isOpenaiConfigured,
+    models: () => catalogModels("openai"),
+    create: createOpenaiGeneration,
+    get: getOpenaiGeneration,
+    list: listOpenaiGenerations,
+    remove: deleteOpenaiGeneration,
+    verify: verifyOpenai,
+  },
   custom: {
     id: "custom",
-    label: "Self-hosted",
+    label: catalogFor("custom").label,
     isConfigured: isCustomConfigured,
     models: customModels,
     create: createCustomGeneration,
     get: getCustomGeneration,
     list: listCustomGenerations,
     remove: deleteCustomGeneration,
-    verify: verifyCustomWorker,
+    verify: (candidate) => verifyCustomWorker(candidate?.apiKey, candidate?.baseUrl),
   },
 };
 
@@ -165,70 +257,86 @@ export function deleteGeneration(id: string): Promise<void> {
 /* Snapshots for the settings UI                                       */
 /* ------------------------------------------------------------------ */
 
-function stateDetail(
-  configured: boolean,
-  source: ProviderState["source"],
-  noun: string,
-): string {
-  if (configured && source === "environment") {
-    return `${noun} from the environment`;
+function providerState(id: ProviderId): ProviderState {
+  const catalog = catalogFor(id);
+  const credentials = readProviderCredentials(id);
+  const needsReplacement =
+    id === "luma" && lumaKeyNeedsReplacement(credentials.apiKey);
+
+  const values: Record<string, string | undefined> = {
+    apiKey: credentials.apiKey,
+    apiSecret: credentials.apiSecret,
+    baseUrl: credentials.baseUrl,
+  };
+  const required = catalog.fields.filter((field) => field.required);
+  const configured =
+    required.every((field) => Boolean(values[field.key])) && !needsReplacement;
+
+  const secretNoun =
+    id === "kling" ? "access keys" : id === "custom" ? "worker" : "API key";
+
+  let detail: string;
+  if (needsReplacement) {
+    detail = "Saved key is from the old Dream Machine API — replace it";
+  } else if (id === "custom") {
+    detail = credentials.baseUrl
+      ? credentials.envOverride
+        ? "Worker URL from the environment"
+        : "Worker URL saved on this computer"
+      : "No worker URL yet";
+  } else if (configured) {
+    detail = credentials.envOverride
+      ? `${secretNoun} from the environment`
+      : `${secretNoun} saved on this computer`;
+  } else {
+    const missing = required
+      .filter((field) => !values[field.key])
+      .map((field) => field.label.toLowerCase());
+    detail = missing.length ? `No ${missing.join(" or ")} yet` : `No ${secretNoun} yet`;
   }
-  if (configured) return `${noun} saved on this computer`;
-  return `No ${noun} yet`;
+
+  return {
+    id,
+    label: catalog.label,
+    configured,
+    source: credentials.source,
+    envOverride: credentials.envOverride,
+    maskedKey: credentials.apiKey ? maskApiKey(credentials.apiKey) : null,
+    maskedSecret: credentials.apiSecret ? maskApiKey(credentials.apiSecret) : null,
+    models: id === "custom" ? customModels() : catalogModels(id),
+    detail,
+    baseUrl: credentials.baseUrl ?? null,
+    capabilities: catalog.capabilities,
+  };
 }
 
 export function settingsSnapshot(): SettingsPayload {
   const selection = readProviderSetting();
-  const luma = readKeyState();
-  const custom = readCustomState();
-  const lumaNeedsReplacement = lumaKeyNeedsReplacement(luma.key);
-  const lumaConfigured = Boolean(luma.key) && !lumaNeedsReplacement;
-
-  const lumaState: ProviderState = {
-    id: "luma",
-    label: providers.luma.label,
-    configured: lumaConfigured,
-    source: luma.source,
-    envOverride: luma.envOverride,
-    maskedKey: luma.key ? maskApiKey(luma.key) : null,
-    models: LUMA_MODELS,
-    detail: lumaNeedsReplacement
-      ? "Saved key is from the old Dream Machine API — replace it"
-      : stateDetail(lumaConfigured, luma.source, "API key"),
-  };
-
-  const customState: ProviderState = {
-    id: "custom",
-    label: providers.custom.label,
-    configured: Boolean(custom.baseUrl),
-    source: custom.source,
-    envOverride: custom.envOverride,
-    maskedKey: custom.key ? maskApiKey(custom.key) : null,
-    models: customModels(),
-    detail: custom.baseUrl
-      ? custom.envOverride
-        ? "Worker URL from the environment"
-        : "Worker URL saved on this computer"
-      : "No worker URL yet",
-    baseUrl: custom.baseUrl ?? null,
-  };
+  const states = {} as Record<ProviderId, ProviderState>;
+  for (const provider of PROVIDERS) {
+    states[provider.id] = providerState(provider.id);
+  }
 
   return {
     provider: selection.provider,
     providerEnvOverride: selection.envOverride,
-    luma: lumaState,
-    custom: customState,
+    providers: states,
     configPath: configPath(),
   };
 }
 
 export function publicConfig(): PublicConfig {
   const provider = activeProviderId();
+  const catalog = catalogFor(provider);
+
   return {
     provider,
     providerLabel: providerLabel(provider),
     configured: isConfigured(provider),
     models: modelsFor(provider),
+    capabilities: catalog.capabilities,
+    docsUrl: catalog.docsUrl,
+    notice: catalog.notice,
   };
 }
 

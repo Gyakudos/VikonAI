@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { configDir } from "@/lib/settings";
-import type { Generation, GenerationListResponse } from "@/lib/types";
+import type { Generation, GenerationListResponse, ProviderId } from "@/lib/types";
 
 /**
  * The Agents API has no "list generations" endpoint, so the studio keeps its
@@ -82,6 +82,33 @@ export interface HistoryEntry {
 
 export function historyEntries(): HistoryEntry[] {
   return readEntries();
+}
+
+/** Local renders belonging to one provider (older entries were Luma-only). */
+export function historyEntriesFor(provider: ProviderId): HistoryEntry[] {
+  return readEntries().filter(
+    (entry) => (entry.generation.provider ?? "luma") === provider,
+  );
+}
+
+export function historyPageFor(
+  provider: ProviderId,
+  limit: number,
+  offset: number,
+): GenerationListResponse {
+  const entries = historyEntriesFor(provider);
+  const safeLimit = Math.min(Math.max(Math.trunc(limit) || 24, 1), 100);
+  const safeOffset = Math.max(Math.trunc(offset) || 0, 0);
+
+  return {
+    has_more: safeOffset + safeLimit < entries.length,
+    count: entries.length,
+    limit: safeLimit,
+    offset: safeOffset,
+    generations: entries
+      .slice(safeOffset, safeOffset + safeLimit)
+      .map((entry) => entry.generation),
+  };
 }
 
 export function rememberedGeneration(id: string): Generation | undefined {

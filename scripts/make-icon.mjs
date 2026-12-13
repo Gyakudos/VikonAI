@@ -20,6 +20,12 @@ for (const size of sizes) {
 
 await writeFile(path.join(outDir, "icon.png"), pngs.get(512));
 
+const large = await sharp(svg, { density: 384 })
+  .resize(1024, 1024, { fit: "contain" })
+  .png()
+  .toBuffer();
+await writeFile(path.join(outDir, "icon.png"), large);
+
 // Windows ICO container holding PNG payloads (supported since Vista).
 const entries = sizes.map((size) => ({ size, data: pngs.get(size) }));
 const header = Buffer.alloc(6);
@@ -52,5 +58,5 @@ const ico = Buffer.concat([
 await writeFile(path.join(outDir, "icon.ico"), ico);
 
 console.log(
-  `Wrote assets/icon.png (512px) and assets/icon.ico (${sizes.join(", ")}).`,
+  `Wrote assets/icon.png (1024px) and assets/icon.ico (${sizes.join(", ")}).`,
 );

@@ -11,38 +11,46 @@ import {
 } from "@/components/icons";
 import { Button, FieldLabel, Spinner, cn } from "@/components/ui";
 import { apiFetch, errorMessage } from "@/lib/client";
-import type { ProviderId, SettingsPayload } from "@/lib/types";
+import { catalogFor, type CredentialKey } from "@/lib/providers/catalog";
+import {
+  PROVIDERS,
+  type ProviderId,
+  type ProviderState,
+  type SettingsPayload,
+} from "@/lib/types";
 
 interface SettingsDialogProps {
   onClose: () => void;
   onSaved: (configured: boolean, message: string) => void;
 }
 
+type Drafts = Partial<Record<CredentialKey, string>>;
+
 export function SettingsDialog({ onClose, onSaved }: SettingsDialogProps) {
   const [settings, setSettings] = useState<SettingsPayload | null>(null);
   const [tab, setTab] = useState<ProviderId>("luma");
+  const [drafts, setDrafts] = useState<Drafts>({});
+  const [models, setModels] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [lumaKey, setLumaKey] = useState("");
-  const [baseUrl, setBaseUrl] = useState("");
-  const [workerKey, setWorkerKey] = useState("");
-  const [models, setModels] = useState("");
   const [reveal, setReveal] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
+
+  function applySettings(data: SettingsPayload, nextTab = data.provider) {
+    setSettings(data);
+    setTab(nextTab);
+    setModels(data.providers.custom.models.map((model) => model.id).join(", "));
+  }
 
   useEffect(() => {
     let cancelled = false;
 
     apiFetch<SettingsPayload>("/api/settings")
       .then((data) => {
-        if (cancelled) return;
-        setSettings(data);
-        setTab(data.provider);
-        setBaseUrl(data.custom.baseUrl ?? "");
-        setModels(data.custom.models.join(", "));
+        if (!cancelled) applySettings(data);
       })
       .catch((cause: unknown) => {
         if (!cancelled) setError(errorMessage(cause));
@@ -71,72 +79,81 @@ export function SettingsDialog({ onClose, onSaved }: SettingsDialogProps) {
     };
   }, [onClose, saving]);
 
-  const current = settings ? settings[tab] : null;
+  const catalog = catalogFor(tab);
+  const current: ProviderState | null = settings ? settings.providers[tab] : null;
   const envOverride = current?.envOverride ?? false;
   const providerLocked = settings?.providerEnvOverride ?? false;
   const canEdit = !loading && settings !== null && !envOverride;
 
+  const requiredReady = catalog.fields
+    .filter((field) => field.required)
+    .every(
+      (field) =>
+        Boolean(drafts[field.key]?.trim()) ||
+        (field.key === "baseUrl"
+          ? Boolean(current?.baseUrl)
+          : Boolean(current?.maskedKey)),
+    );
+
   const draftReady =
-    tab === "luma"
-      ? Boolean(lumaKey.trim()) || Boolean(settings?.luma.configured)
-      : Boolean(baseUrl.trim());
+    catalog.fields.some((field) => Boolean(drafts[field.key]?.trim())) ||
+    Boolean(current?.configured && requiredReady) ||
+    (tab === "custom" && Boolean(drafts.baseUrl?.trim()));
 
   function handleTab(next: ProviderId) {
     if (providerLocked) return;
     setTab(next);
+    setDrafts({});
     setError(null);
     setNotice(null);
     setConfirmRemove(false);
     setReveal(false);
   }
 
+  function setDraft(key: CredentialKey, value: string) {
+    setDrafts((previous) => ({ ...previous, [key]: value }));
+    setConfirmRemove(false);
+    setError(null);
+  }
+
+  function reset() {
+    setDrafts({});
+    setConfirmRemove(false);
+    setReveal(false);
+  }
+
   async function handleSave() {
     if (!settings || !canEdit || saving || !draftReady) return;
-    if (providerLocked) {
-      setError(
-        "VIKON_PROVIDER is set in the environment, so the active provider can't be changed here.",
-      );
-      return;
-    }
 
     setSaving(true);
     setError(null);
     setNotice(null);
 
     try {
-      const body =
-        tab === "luma"
-          ? {
-              provider: tab,
-              ...(lumaKey.trim() ? { lumaApiKey: lumaKey.trim() } : {}),
-            }
-          : {
-              provider: tab,
-              custom: {
-                baseUrl: baseUrl.trim(),
-                models,
-                ...(workerKey.trim() ? { apiKey: workerKey.trim() } : {}),
-              },
-            };
+      const credentials: Record<string, string> = {};
+      for (const field of catalog.fields) {
+        const value = drafts[field.key]?.trim();
+        if (value) credentials[field.key] = value;
+      }
+      if (tab === "custom" && models.trim()) credentials.models = models;
 
       const data = await apiFetch<SettingsPayload>("/api/settings", {
         method: "PUT",
-        body: JSON.stringify(body),
+        body: JSON.stringify({
+          provider: tab,
+          providers: { [tab]: credentials },
+        }),
       });
 
-      setSettings(data);
-      setTab(data.provider);
-      setLumaKey("");
-      setWorkerKey("");
-      setConfirmRemove(false);
-      setReveal(false);
+      applySettings(data, data.provider);
+      reset();
 
-      const state = data[data.provider];
+      const state = data.providers[data.provider];
       onSaved(
         state.configured,
-        tab === "luma"
-          ? "Luma key saved — you're ready to render"
-          : "Worker settings saved — you're ready to render",
+        state.configured
+          ? `${catalog.label} saved — you're ready to render`
+          : `${catalog.label} saved — add credentials before rendering`,
       );
       onClose();
     } catch (cause) {
@@ -148,24 +165,27 @@ export function SettingsDialog({ onClose, onSaved }: SettingsDialogProps) {
 
   async function handleTest() {
     if (!settings || testing) return;
+    if (catalog.fields.some((field) => field.required) && !requiredReady) {
+      setError("Fill in the required credentials first.");
+      return;
+    }
+
     setTesting(true);
     setError(null);
     setNotice(null);
 
-    const candidate = tab === "luma" ? lumaKey.trim() : workerKey.trim();
+    const candidate: Record<string, string> = {};
+    for (const field of catalog.fields) {
+      const value = drafts[field.key]?.trim();
+      if (value) candidate[field.key] = value;
+    }
 
     try {
       const data = await apiFetch<{ ok: boolean; detail: string }>(
         "/api/settings/verify",
         {
           method: "POST",
-          body: JSON.stringify({
-            provider: tab,
-            ...(candidate ? { apiKey: candidate } : {}),
-            ...(tab === "custom" && baseUrl.trim()
-              ? { baseUrl: baseUrl.trim() }
-              : {}),
-          }),
+          body: JSON.stringify({ provider: tab, ...candidate }),
         },
       );
       setNotice(data.detail || "Connection works.");
@@ -180,11 +200,7 @@ export function SettingsDialog({ onClose, onSaved }: SettingsDialogProps) {
     if (!settings || !canEdit || saving) return;
     if (!confirmRemove) {
       setConfirmRemove(true);
-      setNotice(
-        tab === "luma"
-          ? "Click remove again to delete the saved key."
-          : "Click remove again to delete the saved worker settings.",
-      );
+      setNotice("Click remove again to delete the saved credentials.");
       return;
     }
 
@@ -196,16 +212,12 @@ export function SettingsDialog({ onClose, onSaved }: SettingsDialogProps) {
         `/api/settings?provider=${tab}`,
         { method: "DELETE" },
       );
-      setSettings(data);
-      setTab(data.provider);
-      setConfirmRemove(false);
-      setBaseUrl(data.custom.baseUrl ?? "");
-      setModels(data.custom.models.join(", "));
+      applySettings(data, data.provider);
+      reset();
 
-      const active = data[data.provider];
       onSaved(
-        active.configured,
-        tab === "luma" ? "Saved Luma key removed" : "Saved worker settings removed",
+        data.providers[data.provider].configured,
+        `Saved ${catalog.short} credentials removed`,
       );
     } catch (cause) {
       setError(errorMessage(cause));
@@ -215,12 +227,8 @@ export function SettingsDialog({ onClose, onSaved }: SettingsDialogProps) {
   }
 
   const removeVisible = current?.source === "file";
-  const saveLabel =
-    tab !== settings?.provider
-      ? "Save & use"
-      : tab === "luma"
-        ? "Save key"
-        : "Save worker";
+  const isActive = settings?.provider === tab;
+  const saveLabel = isActive ? "Save" : "Save & use";
 
   return (
     <div
@@ -234,7 +242,7 @@ export function SettingsDialog({ onClose, onSaved }: SettingsDialogProps) {
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-title"
-        className="relative w-full max-w-lg overflow-hidden rounded-3xl border border-white/10 bg-[#0b0b12] shadow-[0_40px_120px_-30px_rgba(0,0,0,0.95)]"
+        className="relative w-full max-w-2xl overflow-hidden rounded-3xl border border-white/10 bg-[#0b0b12] shadow-[0_40px_120px_-30px_rgba(0,0,0,0.95)]"
       >
         <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-violet-200/40 to-transparent" />
 
@@ -251,7 +259,7 @@ export function SettingsDialog({ onClose, onSaved }: SettingsDialogProps) {
                 Video provider
               </h2>
               <p className="text-[11px] text-zinc-400">
-                Choose where renders run and how the app reaches it.
+                Choose where renders run. Keys stay on this computer.
               </p>
             </div>
           </div>
@@ -265,17 +273,19 @@ export function SettingsDialog({ onClose, onSaved }: SettingsDialogProps) {
           </button>
         </div>
 
-        <div className="space-y-5 px-5 py-5">
-          <div className="grid grid-cols-2 gap-1.5">
+        <div className="max-h-[calc(100vh-15rem)] space-y-5 overflow-y-auto px-5 py-5">
+          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
             {settings
-              ? ([settings.luma, settings.custom] as const).map((entry) => {
-                  const active = entry.id === tab;
-                  const inUse = settings.provider === entry.id;
+              ? PROVIDERS.map((provider) => {
+                  const entry = settings.providers[provider.id];
+                  const active = provider.id === tab;
+                  const inUse = settings.provider === provider.id;
+                  const noticeText = catalogFor(provider.id).notice;
                   return (
                     <button
-                      key={entry.id}
+                      key={provider.id}
                       type="button"
-                      onClick={() => handleTab(entry.id)}
+                      onClick={() => handleTab(provider.id)}
                       disabled={providerLocked || saving}
                       aria-pressed={active}
                       className={cn(
@@ -288,28 +298,30 @@ export function SettingsDialog({ onClose, onSaved }: SettingsDialogProps) {
                       <span className="flex items-center gap-1.5">
                         <span
                           className={cn(
-                            "h-1.5 w-1.5 rounded-full",
-                            entry.configured ? "bg-emerald-300" : "bg-amber-300",
+                            "h-1.5 w-1.5 shrink-0 rounded-full",
+                            entry.configured
+                              ? "bg-emerald-300"
+                              : noticeText
+                                ? "bg-red-300"
+                                : "bg-amber-300",
                           )}
                         />
                         <span
                           className={cn(
-                            "text-xs font-medium",
+                            "truncate text-xs font-medium",
                             active ? "text-violet-100" : "text-zinc-300",
                           )}
                         >
-                          {entry.label}
+                          {provider.label}
                         </span>
                         {inUse ? (
                           <span className="ml-auto rounded border border-emerald-300/20 bg-emerald-400/[0.08] px-1 py-0.5 text-[9px] uppercase tracking-[0.1em] text-emerald-200">
-                            Active
+                            On
                           </span>
                         ) : null}
                       </span>
-                      <span className="mt-0.5 block text-[10px] text-zinc-400">
-                        {entry.id === "luma"
-                          ? "Hosted API key"
-                          : "Your own GPU worker"}
+                      <span className="mt-0.5 block truncate text-[10px] text-zinc-400">
+                        {catalogFor(provider.id).blurb}
                       </span>
                     </button>
                   );
@@ -329,34 +341,39 @@ export function SettingsDialog({ onClose, onSaved }: SettingsDialogProps) {
           ) : null}
 
           <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3.5 py-3">
-            <div className="flex items-center gap-2.5">
-              <span
-                className={cn(
-                  "h-2 w-2 rounded-full",
-                  current?.configured
-                    ? "bg-emerald-300 shadow-[0_0_10px_rgba(110,231,183,0.8)]"
-                    : "bg-amber-300 shadow-[0_0_10px_rgba(252,211,77,0.7)]",
-                )}
-              />
-              <div>
-                <p className="text-xs font-medium text-zinc-200">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2.5">
+                <span
+                  className={cn(
+                    "h-2 w-2 rounded-full",
+                    current?.configured
+                      ? "bg-emerald-300 shadow-[0_0_10px_rgba(110,231,183,0.8)]"
+                      : "bg-amber-300 shadow-[0_0_10px_rgba(252,211,77,0.7)]",
+                  )}
+                />
+                <p className="truncate text-xs font-medium text-zinc-200">
                   {loading
                     ? "Checking connection…"
                     : current
                       ? current.detail
                       : "Connection status unavailable"}
                 </p>
-                {current?.maskedKey ? (
-                  <p className="mt-0.5 font-mono text-[11px] text-zinc-400">
-                    {current.maskedKey}
-                  </p>
-                ) : null}
-                {!current?.maskedKey && current?.baseUrl ? (
-                  <p className="mt-0.5 break-all font-mono text-[11px] text-zinc-400">
-                    {current.baseUrl}
-                  </p>
-                ) : null}
               </div>
+              {current?.maskedKey ? (
+                <p className="mt-0.5 font-mono text-[11px] text-zinc-400">
+                  Key {current.maskedKey}
+                </p>
+              ) : null}
+              {current?.maskedSecret ? (
+                <p className="mt-0.5 font-mono text-[11px] text-zinc-400">
+                  Secret {current.maskedSecret}
+                </p>
+              ) : null}
+              {current?.baseUrl ? (
+                <p className="mt-0.5 break-all font-mono text-[11px] text-zinc-400">
+                  {current.baseUrl}
+                </p>
+              ) : null}
             </div>
             {loading ? <Spinner className="h-4 w-4 text-zinc-400" /> : null}
           </div>
@@ -365,140 +382,98 @@ export function SettingsDialog({ onClose, onSaved }: SettingsDialogProps) {
             <div className="flex gap-2.5 rounded-xl border border-cyan-300/20 bg-cyan-300/[0.06] px-3.5 py-3 text-xs leading-relaxed text-cyan-100/90">
               <AlertIcon className="mt-0.5 h-4 w-4 shrink-0 text-cyan-200" />
               <span>
-                These settings come from the environment (or a{" "}
+                These credentials come from the environment (or a{" "}
                 <code className="font-mono text-cyan-50">.env.local</code> next
                 to the app). Remove that override to manage them here.
               </span>
             </div>
           ) : null}
 
-          {tab === "luma" ? (
-            <div>
-              <div className="mb-1.5 flex items-center justify-between">
-                <FieldLabel htmlFor="api-key">Luma Agents API key</FieldLabel>
-                <a
-                  href="https://platform.lumalabs.ai"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-[11px] text-zinc-400 transition hover:text-zinc-100"
-                >
-                  Get a key
-                  <ExternalLinkIcon className="h-3 w-3" />
-                </a>
-              </div>
-              <div className="relative">
-                <input
-                  id="api-key"
-                  type={reveal ? "text" : "password"}
-                  value={lumaKey}
-                  onChange={(event) => {
-                    setLumaKey(event.target.value);
-                    setConfirmRemove(false);
-                    setError(null);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      void handleSave();
-                    }
-                  }}
-                  disabled={!canEdit || saving}
-                  autoFocus={!loading && !envOverride && tab === "luma"}
-                  spellCheck={false}
-                  autoComplete="off"
-                  placeholder={
-                    envOverride
-                      ? "Managed by environment"
-                      : settings?.luma.configured
-                        ? "Replace saved key (optional)"
-                        : "luma-api-…"
-                  }
-                  className="h-11 w-full rounded-xl border border-white/[0.08] bg-black/40 px-3.5 pr-16 font-mono text-sm text-zinc-200 outline-none transition placeholder:text-zinc-400 focus:border-violet-400/50 focus:ring-2 focus:ring-violet-500/15 disabled:opacity-60"
-                />
-                <button
-                  type="button"
-                  onClick={() => setReveal((value) => !value)}
-                  disabled={!canEdit}
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md px-2 py-1 text-[11px] font-medium text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-100 disabled:pointer-events-none disabled:opacity-40"
-                >
-                  {reveal ? "Hide" : "Show"}
-                </button>
-              </div>
-              <p className="mt-2 text-[11px] leading-relaxed text-zinc-400">
-                Create a key at platform.lumalabs.ai — new keys start with{" "}
-                <code className="font-mono text-zinc-300">luma-api-</code>. Keys
-                from the older Dream Machine API won&apos;t authenticate against
-                this API. The key is stored locally and only sent to Luma from
-                this machine; it never reaches the browser.
-              </p>
+          {catalog.notice ? (
+            <div className="flex gap-2.5 rounded-xl border border-amber-300/25 bg-amber-400/[0.07] px-3.5 py-3 text-xs leading-relaxed text-amber-100/90">
+              <AlertIcon className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+              <span>{catalog.notice}</span>
             </div>
-          ) : (
-            <div className="space-y-4">
-              <div>
-                <FieldLabel htmlFor="worker-url">Worker URL</FieldLabel>
-                <input
-                  id="worker-url"
-                  type="url"
-                  value={baseUrl}
-                  onChange={(event) => {
-                    setBaseUrl(event.target.value);
-                    setConfirmRemove(false);
-                    setError(null);
-                  }}
-                  disabled={!canEdit || saving}
-                  spellCheck={false}
-                  autoComplete="off"
-                  placeholder="https://abc-8000.proxy.runpod.net"
-                  className="h-11 w-full rounded-xl border border-white/[0.08] bg-black/40 px-3.5 font-mono text-sm text-zinc-200 outline-none transition placeholder:text-zinc-400 focus:border-violet-400/50 focus:ring-2 focus:ring-violet-500/15 disabled:opacity-60"
-                />
-                <p className="mt-2 text-[11px] leading-relaxed text-zinc-400">
-                  The app calls{" "}
-                  <code className="font-mono text-zinc-300">/v1</code> under this
-                  address. Start with the URL printed by your GPU host.
-                </p>
-              </div>
+          ) : null}
 
-              <div>
-                <FieldLabel htmlFor="worker-key" hint="Optional">
-                  Worker API key
-                </FieldLabel>
-                <input
-                  id="worker-key"
-                  type={reveal ? "text" : "password"}
-                  value={workerKey}
-                  onChange={(event) => {
-                    setWorkerKey(event.target.value);
-                    setConfirmRemove(false);
-                    setError(null);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      void handleSave();
-                    }
-                  }}
-                  disabled={!canEdit || saving}
-                  spellCheck={false}
-                  autoComplete="off"
-                  placeholder={
-                    settings?.custom.maskedKey
-                      ? "Key saved — leave blank to keep it"
-                      : "Matches VIKON_WORKER_KEY on the server"
-                  }
-                  className="h-11 w-full rounded-xl border border-white/[0.08] bg-black/40 px-3.5 font-mono text-sm text-zinc-200 outline-none transition placeholder:text-zinc-400 focus:border-violet-400/50 focus:ring-2 focus:ring-violet-500/15 disabled:opacity-60"
-                />
-                <div className="mt-1.5 flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => setReveal((value) => !value)}
-                    disabled={!canEdit}
-                    className="rounded-md px-2 py-1 text-[11px] font-medium text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-100 disabled:pointer-events-none disabled:opacity-40"
-                  >
-                    {reveal ? "Hide key" : "Show key"}
-                  </button>
+          <div className="space-y-4">
+            {catalog.fields.map((field) => {
+              const value = drafts[field.key] ?? "";
+              const saved =
+                field.key === "baseUrl"
+                  ? Boolean(current?.baseUrl)
+                  : field.key === "apiSecret"
+                    ? Boolean(current?.maskedSecret)
+                    : Boolean(current?.maskedKey);
+              const secret = Boolean(field.secret);
+
+              return (
+                <div key={field.key}>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <FieldLabel htmlFor={`field-${field.key}`}>
+                      {field.label}
+                      {field.required ? "" : " (optional)"}
+                    </FieldLabel>
+                    {field.key === "apiKey" ? (
+                      <a
+                        href={catalog.keysUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] text-zinc-400 transition hover:text-zinc-100"
+                      >
+                        {catalog.keysLabel}
+                        <ExternalLinkIcon className="h-3 w-3" />
+                      </a>
+                    ) : null}
+                  </div>
+                  <div className="relative">
+                    <input
+                      id={`field-${field.key}`}
+                      type={secret && !reveal ? "password" : field.key === "baseUrl" ? "url" : "text"}
+                      value={value}
+                      onChange={(event) => setDraft(field.key, event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void handleSave();
+                        }
+                      }}
+                      disabled={!canEdit || saving}
+                      spellCheck={false}
+                      autoComplete="off"
+                      placeholder={
+                        envOverride
+                          ? "Managed by environment"
+                          : saved
+                            ? `${field.label} saved — leave blank to keep`
+                            : field.placeholder
+                      }
+                      className={cn(
+                        "h-11 w-full rounded-xl border border-white/[0.08] bg-black/40 px-3.5 font-mono text-sm text-zinc-200 outline-none transition placeholder:text-zinc-400 focus:border-violet-400/50 focus:ring-2 focus:ring-violet-500/15 disabled:opacity-60",
+                        secret ? "pr-16" : "",
+                      )}
+                    />
+                    {secret ? (
+                      <button
+                        type="button"
+                        onClick={() => setReveal((value) => !value)}
+                        disabled={!canEdit}
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md px-2 py-1 text-[11px] font-medium text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-100 disabled:pointer-events-none disabled:opacity-40"
+                      >
+                        {reveal ? "Hide" : "Show"}
+                      </button>
+                    ) : null}
+                  </div>
+                  {field.hint ? (
+                    <p className="mt-2 text-[11px] leading-relaxed text-zinc-400">
+                      {field.hint}
+                    </p>
+                  ) : null}
                 </div>
-              </div>
+              );
+            })}
 
+            {tab === "custom" ? (
               <div>
                 <FieldLabel htmlFor="worker-models" hint="Comma separated">
                   Model ids
@@ -518,12 +493,16 @@ export function SettingsDialog({ onClose, onSaved }: SettingsDialogProps) {
                   className="h-11 w-full rounded-xl border border-white/[0.08] bg-black/40 px-3.5 font-mono text-sm text-zinc-200 outline-none transition placeholder:text-zinc-400 focus:border-violet-400/50 focus:ring-2 focus:ring-violet-500/15 disabled:opacity-60"
                 />
                 <p className="mt-2 text-[11px] leading-relaxed text-zinc-400">
-                  These become the composer&apos;s model picker. Each id is sent
-                  with the job, so the worker can map it to a checkpoint or LoRA.
+                  These become the composer&apos;s model picker for your worker.
                 </p>
               </div>
-            </div>
-          )}
+            ) : null}
+          </div>
+
+          <p className="text-[11px] leading-relaxed text-zinc-400">
+            {catalog.verifyHint} Credentials are stored locally and only sent to{" "}
+            {catalog.short} from this machine; they never reach the browser.
+          </p>
 
           {error ? (
             <div className="flex gap-2.5 rounded-xl border border-red-400/25 bg-red-500/[0.08] px-3.5 py-3 text-xs leading-relaxed text-red-100">
@@ -562,7 +541,7 @@ export function SettingsDialog({ onClose, onSaved }: SettingsDialogProps) {
                   confirmRemove ? "bg-red-500/15" : "",
                 )}
               >
-                {confirmRemove ? "Confirm remove" : "Remove settings"}
+                {confirmRemove ? "Confirm remove" : "Remove credentials"}
               </Button>
             ) : (
               <span className="hidden text-[11px] text-zinc-400 sm:block">
@@ -576,12 +555,7 @@ export function SettingsDialog({ onClose, onSaved }: SettingsDialogProps) {
               variant="secondary"
               size="sm"
               onClick={() => void handleTest()}
-              disabled={
-                loading ||
-                testing ||
-                saving ||
-                (!current?.configured && !draftReady)
-              }
+              disabled={loading || testing || saving || !requiredReady}
               className="h-9"
             >
               {testing ? <Spinner className="h-3.5 w-3.5" /> : null}

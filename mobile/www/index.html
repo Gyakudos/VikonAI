@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1"
+    />
+    <meta name="theme-color" content="#050508" />
+    <title>Vikon Companion</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+
+  <body>
+    <div id="connect" class="screen">
+      <main class="connect-card">
+        <div class="brand">
+          <img src="icon.png" alt="" width="56" height="56" />
+          <div>
+            <p class="eyebrow">Vikon</p>
+            <h1>Companion</h1>
+          </div>
+        </div>
+
+        <p class="lede">
+          Connect to Vikon Studio running on your PC. Renders, models and API
+          keys stay on the desktop — this app is just the screen.
+        </p>
+
+        <form id="connect-form" autocomplete="off">
+          <label for="address">Desktop address</label>
+          <input
+            id="address"
+            name="address"
+            type="url"
+            inputmode="url"
+            spellcheck="false"
+            autocapitalize="off"
+            autocorrect="off"
+            placeholder="http://100.x.x.x:43110"
+            required
+          />
+
+          <div class="row">
+            <button type="submit" class="primary">Connect</button>
+            <button type="button" id="paste" class="secondary">Paste</button>
+          </div>
+          <p id="connect-error" class="error" role="alert" hidden></p>
+        </form>
+
+        <section class="tips">
+          <h2>Finding your PC</h2>
+          <ol>
+            <li>
+              On the desktop open <strong>Mobile</strong> in the header and turn
+              on network access.
+            </li>
+            <li>
+              Use the <strong>Tailscale name</strong> when the phone is on the
+              same tailnet — it works away from home.
+            </li>
+            <li>
+              Use the <strong>LAN</strong> address when both devices share Wi-Fi
+              (Tailscale can stay off).
+            </li>
+          </ol>
+          <p class="muted">
+            The desktop must stay open. If the phone can't reach it, check the
+            Windows firewall prompt for port 43110.
+          </p>
+        </section>
+      </main>
+    </div>
+
+    <div id="viewer" class="screen viewer" hidden>
+      <header class="bar">
+        <div class="bar-title">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="current-address">Not connected</span>
+        </div>
+        <div class="bar-actions">
+          <button type="button" id="reload" class="icon-button" title="Reload">
+            ⟳
+          </button>
+          <button type="button" id="change" class="text-button">Change</button>
+        </div>
+      </header>
+
+      <div class="frame-wrap">
+        <iframe
+          id="frame"
+          title="Vikon Studio"
+          allow="autoplay; fullscreen; clipboard-write"
+        ></iframe>
+
+        <div id="loading" class="loading">
+          <div class="spinner" aria-hidden="true"></div>
+          <p>Connecting to Vikon Studio…</p>
+          <button type="button" id="loading-cancel" class="text-button">
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <script src="app.js"></script>
+  </body>
+</html>

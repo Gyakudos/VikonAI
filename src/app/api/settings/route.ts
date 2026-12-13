@@ -1,16 +1,15 @@
 import { connection } from "next/server";
 
 import { RequestError, jsonError } from "@/lib/api";
+import { catalogFor } from "@/lib/providers/catalog";
 import { settingsSnapshot } from "@/lib/providers";
 import {
-  clearApiKey,
-  clearCustomConfig,
-  readCustomState,
-  readKeyState,
+  clearProviderCredentials,
+  isProviderId,
+  readProviderCredentials,
   readProviderSetting,
-  saveApiKey,
-  saveCustomConfig,
   saveProvider,
+  saveProviderCredentials,
 } from "@/lib/settings";
 import type { ProviderId } from "@/lib/types";
 
@@ -24,8 +23,8 @@ function readBody(value: unknown): Json {
 }
 
 function readProviderId(value: unknown): ProviderId {
-  if (value === "luma" || value === "custom") return value;
-  throw new RequestError("provider must be luma or custom.");
+  if (typeof value === "string" && isProviderId(value)) return value;
+  throw new RequestError("Choose a supported provider.");
 }
 
 function readSecret(value: unknown, label: string): string {
@@ -46,24 +45,24 @@ function readSecret(value: unknown, label: string): string {
   return key;
 }
 
-function readBaseUrl(value: unknown): string {
+function readBaseUrl(value: unknown, label: string): string {
   if (typeof value !== "string" || !value.trim()) {
-    throw new RequestError("Enter the worker URL.");
+    throw new RequestError(`Enter the ${label}.`);
   }
   const raw = value.trim();
   if (raw.length > 500) {
-    throw new RequestError("That worker URL is too long.");
+    throw new RequestError(`That ${label} is too long.`);
   }
   let url: URL;
   try {
     url = new URL(raw);
   } catch {
     throw new RequestError(
-      "The worker URL is not valid — include https:// or http://.",
+      `The ${label} is not valid — include https:// or http://.`,
     );
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") {
-    throw new RequestError("The worker URL must start with https:// or http://.");
+    throw new RequestError(`The ${label} must start with https:// or http://.`);
   }
   return raw.replace(/\/+$/, "");
 }
@@ -98,6 +97,51 @@ function readModels(value: unknown): string[] {
   return Array.from(new Set(models));
 }
 
+function assertEditable(id: ProviderId): void {
+  const state = readProviderCredentials(id);
+  if (state.envOverride) {
+    throw new RequestError(
+      `Environment variables control the ${catalogFor(id).label} credentials, so they can't be changed here.`,
+      409,
+      "env_override",
+    );
+  }
+}
+
+function saveCredentials(id: ProviderId, value: unknown): void {
+  const catalog = catalogFor(id);
+  const body = readBody(value);
+  const next: {
+    apiKey?: string;
+    apiSecret?: string;
+    baseUrl?: string;
+    models?: string[];
+  } = {};
+
+  for (const field of catalog.fields) {
+    if (!(field.key in body)) continue;
+    const raw = body[field.key];
+
+    if (raw === undefined || raw === null || raw === "") {
+      next[field.key] = "";
+      continue;
+    }
+
+    next[field.key] =
+      field.key === "baseUrl"
+        ? readBaseUrl(raw, field.label.toLowerCase())
+        : readSecret(raw, field.label.toLowerCase());
+  }
+
+  if (id === "custom" && "models" in body) {
+    next.models = readModels(body.models);
+  }
+
+  if (Object.keys(next).length === 0) return;
+  assertEditable(id);
+  saveProviderCredentials(id, next);
+}
+
 export async function GET() {
   await connection();
   return Response.json(settingsSnapshot());
@@ -120,37 +164,24 @@ export async function PUT(request: Request) {
       saveProvider(readProviderId(payload.provider));
     }
 
-    const lumaKey = payload.lumaApiKey ?? payload.apiKey;
-    if (lumaKey !== undefined) {
-      if (readKeyState().envOverride) {
-        throw new RequestError(
-          "LUMA_AGENTS_API_KEY is set in the environment, so the saved key can't be changed here.",
-          409,
-          "env_override",
-        );
+    if (payload.providers !== undefined) {
+      for (const [id, value] of Object.entries(readBody(payload.providers))) {
+        if (!isProviderId(id)) {
+          throw new RequestError(`"${id}" is not a supported provider.`);
+        }
+        saveCredentials(id, value);
       }
-      saveApiKey(readSecret(lumaKey, "Luma API key"));
+    }
+
+    // Compatibility with the old single-provider payload.
+    if (payload.lumaApiKey !== undefined || payload.apiKey !== undefined) {
+      saveCredentials("luma", {
+        apiKey: payload.lumaApiKey ?? payload.apiKey,
+      });
     }
 
     if (payload.custom !== undefined) {
-      if (readCustomState().envOverride) {
-        throw new RequestError(
-          "VIKON_CUSTOM_BASE_URL is set in the environment, so the saved worker settings can't be changed here.",
-          409,
-          "env_override",
-        );
-      }
-      const custom = readBody(payload.custom);
-      const apiKey =
-        custom.apiKey === undefined || custom.apiKey === ""
-          ? undefined
-          : readSecret(custom.apiKey, "worker API key");
-
-      saveCustomConfig({
-        baseUrl: readBaseUrl(custom.baseUrl),
-        ...(apiKey !== undefined ? { apiKey } : {}),
-        models: readModels(custom.models),
-      });
+      saveCredentials("custom", payload.custom);
     }
 
     return Response.json(settingsSnapshot());
@@ -163,29 +194,12 @@ export async function DELETE(request: Request) {
   await connection();
 
   try {
-    const provider = new URL(request.url).searchParams.get("provider") ?? "luma";
+    const provider = readProviderId(
+      new URL(request.url).searchParams.get("provider") ?? "luma",
+    );
 
-    if (provider === "custom") {
-      if (readCustomState().envOverride) {
-        throw new RequestError(
-          "VIKON_CUSTOM_BASE_URL is set in the environment, so there is nothing saved to remove.",
-          409,
-          "env_override",
-        );
-      }
-      clearCustomConfig();
-    } else if (provider === "luma") {
-      if (readKeyState().envOverride) {
-        throw new RequestError(
-          "LUMA_AGENTS_API_KEY is set in the environment, so there is no saved key to remove.",
-          409,
-          "env_override",
-        );
-      }
-      clearApiKey();
-    } else {
-      throw new RequestError("provider must be luma or custom.");
-    }
+    assertEditable(provider);
+    clearProviderCredentials(provider);
 
     return Response.json(settingsSnapshot());
   } catch (error) {

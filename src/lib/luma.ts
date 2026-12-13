@@ -2,14 +2,15 @@ import "server-only";
 
 import {
   forgetGeneration,
-  historyEntries,
-  historyPage,
   rememberGeneration,
   rememberedGeneration,
-  videoIsStale,
 } from "@/lib/history";
-import { ProviderError } from "@/lib/providers/types";
-import { effectiveApiKey, hasConfiguredKey } from "@/lib/settings";
+import { ProviderError, type ProviderCandidate } from "@/lib/providers/types";
+import { listFromLocalHistory } from "@/lib/providers/shared";
+import {
+  lumaKeyNeedsReplacement,
+  readProviderCredentials,
+} from "@/lib/settings";
 import type {
   CreateGenerationInput,
   Generation,
@@ -29,7 +30,8 @@ export class LumaError extends ProviderError {
 }
 
 export function hasLumaKey(): boolean {
-  return hasConfiguredKey();
+  const key = readProviderCredentials("luma").apiKey;
+  return Boolean(key) && !lumaKeyNeedsReplacement(key);
 }
 
 function baseUrl(): string {
@@ -40,7 +42,7 @@ function baseUrl(): string {
 }
 
 function apiKey(): string {
-  const key = effectiveApiKey();
+  const key = readProviderCredentials("luma").apiKey;
   if (!key) {
     throw new LumaError(
       "The Luma API key is not configured.",
@@ -250,6 +252,7 @@ function normalizeGeneration(raw: RawGeneration): Generation {
     created_at: firstString(raw.created_at),
     assets: video ? { video } : {},
     model: firstString(raw.model),
+    provider: "luma",
   };
 }
 
@@ -375,38 +378,12 @@ export async function getGeneration(id: string): Promise<Generation> {
   return generation;
 }
 
-export async function listGenerations(
+export function listGenerations(
   limit = 24,
   offset = 0,
 ): Promise<GenerationListResponse> {
-  const entries = historyEntries();
-  const safeLimit = Math.min(Math.max(Math.trunc(limit) || 24, 1), 100);
-  const safeOffset = Math.max(Math.trunc(offset) || 0, 0);
-  const page = entries.slice(safeOffset, safeOffset + safeLimit);
-
   // Poll unfinished jobs and re-mint expiring URLs for finished ones.
-  const refreshed = await Promise.all(
-    page.map(async (entry) => {
-      const generation = entry.generation;
-      const active =
-        generation.state === "queued" || generation.state === "dreaming";
-      const expiring = Boolean(
-        generation.assets?.video && videoIsStale(entry.refreshedAt),
-      );
-      if (!active && !expiring) return generation;
-
-      try {
-        return await getGeneration(generation.id);
-      } catch {
-        return generation;
-      }
-    }),
-  );
-
-  return {
-    ...historyPage(safeLimit, safeOffset),
-    generations: refreshed,
-  };
+  return listFromLocalHistory("luma", getGeneration, limit, offset);
 }
 
 export async function deleteGeneration(id: string): Promise<void> {
@@ -431,12 +408,12 @@ export async function deleteGeneration(id: string): Promise<void> {
  * before saving; omit it to test the currently configured one.
  */
 export async function verifyLumaKey(
-  candidate?: string,
+  candidate?: ProviderCandidate,
 ): Promise<{ credits?: number }> {
   const data = await lumaRequest<{ balance_credits?: unknown }>(
     "/credits",
     {},
-    candidate,
+    candidate?.apiKey,
   );
   return {
     credits:

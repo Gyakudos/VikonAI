@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "releaseVersion": "000.001.000.2026",
   "private": true,
-  "description": "AI video studio for Luma Ray 3.2 and self-hosted GPU workers — web app and local desktop build.",
+  "description": "AI video studio for Luma Ray, Runway, Google Omni, Kling, MiniMax and self-hosted GPU workers — web, desktop and Android companion.",
   "author": "Vikon",
   "main": "electron/main.cjs",
   "scripts": {
@@ -16,17 +16,26 @@
     "desktop:build": "npm run build:standalone && node scripts/package-desktop.mjs portable && npm run desktop:shortcut",
     "desktop:installer": "npm run build:standalone && node scripts/package-desktop.mjs nsis",
     "desktop:shortcut": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/create-desktop-shortcut.ps1",
+    "android:assets": "node scripts/make-mobile-assets.mjs && capacitor-assets generate --android",
+    "android:sync": "npm run android:assets && cap sync android",
+    "android:keystore": "node scripts/make-keystore.mjs",
+    "android:build": "node scripts/build-android.mjs",
+    "android:open": "cap open android",
     "icon": "node scripts/make-icon.mjs",
     "lint": "eslint",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
     "next": "16.5.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "server-only": "^0.0.1"
   },
   "devDependencies": {
+    "@capacitor/assets": "^4.0.0",
+    "@capacitor/cli": "^9.2.0",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
     "@types/react": "^19",
@@ -60,7 +69,9 @@
       "target": [
         {
           "target": "portable",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "icon": "assets/icon.ico"
