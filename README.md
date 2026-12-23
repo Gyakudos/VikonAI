@@ -133,11 +133,11 @@ Use `VIKON_PROVIDER=custom` to force the self-hosted provider, or pick it in the
 
 ### Versioning
 
-Releases use `Major.Minor.Sub.Year`, stored in `package.json` as `releaseVersion` (for example `000.001.000.2026`). The npm `version` field stays strict semver because npm and electron-builder require it; the packaging scripts inject `releaseVersion` into the artifact names:
+Releases use `Major.Minor.Sub.Year`, stored in `package.json` as `releaseVersion` (for example `001.000.000.2026`). The npm `version` field stays strict semver because npm and electron-builder require it; the packaging scripts inject `releaseVersion` into the artifact names:
 
 ```text
-release/Vikon-Studio-000.001.000.2026-portable.exe
-release/Vikon-Studio-000.001.000.2026-setup.exe
+release/Vikon-Studio-001.000.000.2026-portable.exe
+release/Vikon-Studio-001.000.000.2026-setup.exe
 ```
 
 Bump `releaseVersion` for each release and build through `npm run desktop:build` / `npm run desktop:installer` — those scripts wrap electron-builder and pass `VIKON_VERSION` through. Running `electron-builder` directly requires that variable to be set.
@@ -250,8 +250,8 @@ npm run android:build
 This creates `android/vikon-release.keystore` + `android/keystore.properties` on first run (both gitignored — back them up), regenerates icons/splash, syncs the web shell, and writes:
 
 ```text
-release/Vikon-Companion-000.001.000.2026-debug.apk
-release/Vikon-Companion-000.001.000.2026-release.apk
+release/Vikon-Companion-001.000.000.2026-debug.apk
+release/Vikon-Companion-001.000.000.2026-release.apk
 ```
 
 Requirements: JDK 21 (`JAVA_HOME`) and the Android SDK with platform + build-tools matching `android/variables.gradle` (`ANDROID_HOME`). The build script auto-detects `F:\dev\jdk21` and `F:\dev\android-sdk` when those exist.

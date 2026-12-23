@@ -1,4 +1,4 @@
-(function () {
+﻿(function () {
   "use strict";
 
   var STORAGE_KEY = "vikon.remote.address";
@@ -24,7 +24,7 @@
   function savedAddress() {
     try {
       return localStorage.getItem(STORAGE_KEY) || "";
-    } catch (error) {
+    } catch {
       return "";
     }
   }
@@ -32,7 +32,7 @@
   function rememberAddress(url) {
     try {
       localStorage.setItem(STORAGE_KEY, url);
-    } catch (error) {
+    } catch {
       // Private mode can reject storage; the session still works.
     }
   }
@@ -57,7 +57,7 @@
     var url;
     try {
       url = new URL(raw);
-    } catch (error) {
+    } catch {
       return null;
     }
 
@@ -79,12 +79,12 @@
 
   function startLoading() {
     loading.hidden = false;
-    loadingText.textContent = "Connecting to Vikon Studio…";
+    loadingText.textContent = "Connecting to Vikon Studioâ€¦";
     loadingCancel.textContent = "Cancel";
     clearTimeout(loadTimer);
     loadTimer = setTimeout(function () {
       loadingText.textContent =
-        "Still trying… Make sure Vikon Studio is open on the PC and mobile access is on. The address may have changed.";
+        "Still tryingâ€¦ Make sure Vikon Studio is open on the PC and mobile access is on. The address may have changed.";
       loadingCancel.textContent = "Change address";
     }, LOAD_TIMEOUT_MS);
   }
@@ -106,7 +106,11 @@
     viewer.hidden = false;
 
     if (!(history.state && history.state.vikonViewer)) {
-      history.pushState({ vikonViewer: true }, "");
+      try {
+        history.pushState({ vikonViewer: true }, "");
+      } catch {
+        // Some WebView/preview origins reject history writes; navigation works.
+      }
     }
   }
 
@@ -169,7 +173,7 @@
       })
       .catch(function () {
         addressInput.focus();
-        showError("Couldn't read the clipboard — paste it manually.");
+        showError("Couldn't read the clipboard â€” paste it manually.");
       });
   });
 

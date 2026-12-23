@@ -1,0 +1,14 @@
+.git
+.next
+node_modules
+release
+android
+mobile
+.vikon
+.env
+.env.*
+!.env.example
+npm-debug.log*
+*.tsbuildinfo
+tsconfig.tsbuildinfo
+desktop.ini
